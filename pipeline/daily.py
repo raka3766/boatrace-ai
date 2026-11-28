@@ -74,15 +74,19 @@ def main(today=None):
     now = PB.now_jst()
     is_now = today is None
     today = dt.date.fromisoformat(today) if today else now.date()
-    months = set()
-    for i in range(LOOKBACK + 1):
-        d = today - dt.timedelta(days=i)
+    days = [today - dt.timedelta(days=i) for i in range(LOOKBACK + 1)]
+    yms = {f"{d:%Y-%m}" for d in days}
+    have = {"B": parse.have_dates("entries", yms), "K": parse.have_dates("results", yms)}
+    got = []
+    for d in days:
         for kind in "BK":
-            if download.fetch(kind, d) == "ok":
+            if str(d) in have[kind]:
+                continue  # 取り込み済みの日は再取得しない
+            if download.fetch(kind, d, force=True) == "ok":
                 print("new", kind, d)
-                months.add(f"{d:%Y-%m}")
-    if months:
-        parse.build(months)
+                got.append(os.path.join(download.RAW, f"{kind}{d:%y%m%d}.TXT"))
+    if got:
+        parse.update(got)
     D, feats0 = features.build()
     T = dataset.race_table(D)
     booster, cfg = PB.load_model()

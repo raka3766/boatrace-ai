@@ -141,6 +141,39 @@ def build(months=None):
         print(ym, len(E), len(R), len(Q), flush=True)
 
 
+def have_dates(name, months):
+    """解析済みデータに含まれる日付の集合（指定した月だけ調べる）"""
+    out = set()
+    for ym in months:
+        f = os.path.join(PARSED, f"{name}_{ym}.csv.gz")
+        if os.path.exists(f):
+            out |= set(pd.read_csv(f, usecols=["date"])["date"].unique())
+    return out
+
+
+def update(files):
+    """指定した生ファイルだけを解析し、月別CSVの該当日を差し替える（他の日は残す）。"""
+    new = {"entries": [], "results": [], "races": []}
+    for f in files:
+        if os.path.basename(f)[0] == "B":
+            new["entries"] += parse_b(f)
+        else:
+            r, q = parse_k(f)
+            new["results"] += r
+            new["races"] += q
+    for name, rows in new.items():
+        if not rows:
+            continue
+        df = pd.DataFrame(rows)
+        for ym, part in df.groupby(df["date"].str[:7]):
+            path = os.path.join(PARSED, f"{name}_{ym}.csv.gz")
+            if os.path.exists(path):
+                old = pd.read_csv(path, dtype={"series": str, "status": str})
+                part = pd.concat([old[~old["date"].isin(set(part["date"]))], part], ignore_index=True)
+            part.sort_values("date", kind="stable").to_csv(path, index=False)
+            print("updated", name, ym, len(part), flush=True)
+
+
 def load(name):
     fs = sorted(glob.glob(os.path.join(PARSED, f"{name}_*.csv.gz")))
     return pd.concat([pd.read_csv(f, dtype={"series": str, "status": str}) for f in fs], ignore_index=True)

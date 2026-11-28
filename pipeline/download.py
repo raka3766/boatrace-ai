@@ -11,6 +11,7 @@ BASE = "https://www1.mbrace.or.jp/od2/{K}/{ym}/{k}{ymd}.lzh"
 
 def fetch(kind: str, d: dt.date, force=False) -> str:
     """kind: 'B' or 'K'. 戻り値: ok / skip / none / err"""
+    os.makedirs(RAW, exist_ok=True)
     out = os.path.join(RAW, f"{kind}{d:%y%m%d}.TXT")
     if os.path.exists(out) and not force:
         return "skip"
