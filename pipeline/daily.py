@@ -131,21 +131,20 @@ def main(today=None):
             before = json.dumps(day, sort_keys=True)
         elif i == 0 or not T.valid.values[msk].any():
             day = make_day(date, D, T, feats, booster, cfg, pbs, cfg["model_tag"])  # 結果が出る前の日だけ新規作成
+            day["pv"] = cfg.get("pv")
         else:
             continue
-        if i == 0 and is_now and before is not None:
-            # 予想タイプが後から増えた場合、まだ締切前のレースにだけ新タイプの買い目を足す（既存の買い目は変えない）
-            sids_all = {st["id"] for st in cfg["strategies"]}
-            if any(sids_all - set(r["picks"]) for s in day["stadiums"] for r in s["races"]):
-                fresh = make_day(date, D, T, feats, booster, cfg, pbs, cfg["model_tag"])
-                fr = {(s["code"], r["rno"]): r for s in fresh["stadiums"] for r in s["races"]}
-                for s in day["stadiums"]:
-                    for r in s["races"]:
-                        f = fr.get((s["code"], r["rno"]))
-                        if f and "result" not in r and minutes_to(r["deadline"], now) > 0:
-                            for sid in sids_all - set(r["picks"]):
-                                r["picks"][sid] = f["picks"][sid]
-                                r.setdefault("why", {})[sid] = f["why"][sid]
+        if i == 0 and is_now and before is not None and day.get("pv") != cfg.get("pv"):
+            # 買い目の設定が変わったとき、まだ締切前のレースだけ新しい設定の買い目に差し替える（締切後は変えない）
+            fresh = make_day(date, D, T, feats, booster, cfg, pbs, cfg["model_tag"])
+            fr = {(s["code"], r["rno"]): r for s in fresh["stadiums"] for r in s["races"]}
+            for s in day["stadiums"]:
+                for r in s["races"]:
+                    f = fr.get((s["code"], r["rno"]))
+                    if f and "result" not in r and minutes_to(r["deadline"], now) > 0:
+                        r["picks"], r["why"] = f["picks"], f["why"]
+                        r.pop("odds_at", None)
+            day["pv"] = cfg.get("pv")
         if i == 0 and is_now:
             Dd, Td, P = day_probs(date, D, T, feats, booster, cfg["cal"])
             P = PB.calibrate(P, cfg.get("tail"))

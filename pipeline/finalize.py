@@ -127,7 +127,7 @@ for k in EST:
     b = PO.train(k, pro, To, Ao, Bo, rounds=450 if k == "tri" else 400)
     b.save_model(os.path.join(PB.MODELS, f"payout_{k}.txt"))
     blind_pb[k] = lgb.Booster(model_file=os.path.join(SCRATCH, f"payout_blind_morning_{k}.txt"))
-cfg = dict(feats=feats, cal=cal, tail=tail, strategies=strategies, rounds=int(W["rounds"]), lr=W["lr"], launch_date=launch,
+cfg = dict(feats=feats, cal=cal, tail=tail, strategies=strategies, pv=int(old_cfg.get("pv", 1)) + 1, rounds=int(W["rounds"]), lr=W["lr"], launch_date=launch,
            model_tag="v" + str(d[v].max()).replace("-", ""), train_races=int(v.sum()))
 json.dump(cfg, open(os.path.join(PB.MODELS, "config.json"), "w"), ensure_ascii=False)
 

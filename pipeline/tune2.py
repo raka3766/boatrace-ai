@@ -42,13 +42,14 @@ years = SETS["cal"]["sel"][1].date.str[:4].values
 A = ("pmax", 0, 1.01)
 def G(base, **grid):
     return [dict(base, **dict(zip(grid, vals))) for vals in itertools.product(*grid.values())]
+F = dict(fill=[4, 5], fev=[0, .8, .9])   # 厳選以外は1レース4点以上
 TYPES = [
     ("gensen", 0.04, G(dict(kind="tri", cond=A), n=[1, 2, 3], pmin=[.05, .06, .08, .1], ev=[1.0, 1.05])),
-    ("sanpuku", 0.12, G(dict(kind="trio", cond=A), n=[2, 3], pmin=[.12, .15, .2, .25], ev=[.9, .95, 1.0])),
-    ("balance", 0.15, G(dict(kind="tri", cond=A), n=[3, 4, 6], pmin=[.03, .04, .06, .08], ev=[.9, .95, 1.0])),
-    ("chuana", 0.08, G(dict(kind="tri", by="ev", omin=10, cond=A), omax=[30, 50], n=[2, 3], ev=[.95, 1.0, 1.05, 1.1], pmin=[0, .02, .03])),
-    ("ana", 0.10, G(dict(kind="tri", by="ev", omin=30, omax=100, cond=A), n=[2, 3, 5], ev=[1.0, 1.1, 1.2], pmin=[.005, .01, .015, .02])),
-    ("oana", 0.05, G(dict(kind="tri", by="ev", omin=100, cond=A), n=[2, 3], ev=[1.0, 1.1, 1.2, 1.3], pmin=[.002, .004, .006])),
+    ("sanpuku", 0.12, G(dict(kind="trio", cond=A), n=[2, 3], pmin=[.12, .15, .2], ev=[.9, .95, 1.0], fpmin=[0, .05], **F)),
+    ("balance", 0.15, G(dict(kind="tri", cond=A), n=[3, 4], pmin=[.03, .04, .06, .08], ev=[.9, .95, 1.0], fpmin=[.01, .02, .03], **F)),
+    ("chuana", 0.08, G(dict(kind="tri", by="ev", omin=10, cond=A), omax=[30, 50], n=[2, 3], ev=[.95, 1.0, 1.05], pmin=[0, .02], **F)),
+    ("ana", 0.10, G(dict(kind="tri", by="ev", omin=30, omax=100, cond=A), n=[2, 3], ev=[1.0, 1.1, 1.2], pmin=[.005, .01, .015], fpmin=[0, .005, .01], **F)),
+    ("oana", 0.05, G(dict(kind="tri", by="ev", omin=100, cond=A), n=[2, 3], ev=[1.0, 1.1, 1.2], pmin=[.002, .004], fpmin=[0, .002], **F)),
 ]
 def ev(which, key, st):
     pr, TT, od = SETS[which][key]

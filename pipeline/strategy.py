@@ -101,6 +101,31 @@ def tickets(pr, st, metrics=None, odds=None):
         keep = np.zeros(P.shape, dtype=bool)
         np.put_along_axis(keep, sel, before < st["cover"], axis=1)
         mask &= keep
+    if st.get("fill"):
+        # 本線（上の基準を満たす買い目）が1点以上あるレースで、同じ狙いの範囲から上位を足して fill 点にそろえる。
+        # 補完の対象: オッズ帯は本線と同じ、期待値 fev 以上、確率 fpmin 以上。fill 点に届かないレースは見送る。
+        loose = P > 0
+        if st.get("nohead1"):
+            loose = loose & (HEAD[kind] != 0)[None, :]
+        if st.get("fpmin"):
+            loose &= P >= st["fpmin"]
+        base = P
+        if odds is not None and kind in odds:
+            O = odds[kind]
+            if "omin" in st:
+                loose &= O >= st["omin"]
+            if "omax" in st:
+                loose &= O < st["omax"]
+            if st.get("fev"):
+                loose &= P * O >= st["fev"]
+            if st.get("by") == "ev":
+                base = P * O
+        k2 = np.where(loose | mask, base, -1.0) + 1e6 * mask   # 本線を優先
+        sel2 = np.argsort(-k2, axis=1)[:, :st["fill"]]
+        m2 = np.zeros(P.shape, dtype=bool)
+        np.put_along_axis(m2, sel2, True, axis=1)
+        m2 &= (loose | mask)
+        mask = m2 & (mask.any(1) & (m2.sum(1) >= st["fill"]))[:, None]
     m, lo, hi = st["cond"]
     ok = (metrics[m] >= lo) & (metrics[m] < hi)
     mask &= ok[:, None]

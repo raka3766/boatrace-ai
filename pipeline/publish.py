@@ -101,10 +101,13 @@ def zone_text(st):
 def pick_comment(st, picks, odds_at=None):
     zone = zone_text(st)
     if not picks:
-        return f"{zone}の買い目がなく見送り。"
-    t = max(picks, key=lambda x: x["p"] * x["o"])
+        return f"{zone}の本線がない、または{st['fill']}点そろわないため見送り。" if st.get("fill") else f"{zone}の買い目がなく見送り。"
+    core = [x for x in picks if x.get("m", 1)] or picks
+    t = core[0]
     kind = "実オッズ" if st.get("live") else "推定"
-    s = f"{zone}で選定。{t['c']}はAI確率{t['p'] * 100:.1f}%・{kind}{t['o']:.1f}倍で期待値{t['p'] * t['o']:.2f}"
+    s = f"本線は{zone}。{t['c']}はAI確率{t['p'] * 100:.1f}%・{kind}{t['o']:.1f}倍で期待値{t['p'] * t['o']:.2f}"
+    if len(picks) > len(core):
+        s += f"。押さえ{len(picks) - len(core)}点は同じ狙いの範囲から" + ("期待値" if st.get("by") == "ev" else "確率") + "の高い順"
     if st.get("live") and odds_at:
         s += "（確定オッズでの検証）" if odds_at == "確定" else f"（{odds_at}時点のオッズ。締切までに変動します）"
     return s + "。"
@@ -112,13 +115,24 @@ def pick_comment(st, picks, odds_at=None):
 
 # ---------------- 予想JSON ----------------
 
-def _picks(pr, odds, st, mask_row, i):
+FILL_KEYS = ("fill", "fev", "fpmin")
+
+
+def core_of(st):
+    """補完なしの設定（本線だけを判定するため）"""
+    return {k: v for k, v in st.items() if k not in FILL_KEYS}
+
+
+def _picks(pr, odds, st, mask_row, i, core_row=None):
+    """買い目リスト。本線（基準を満たす買い目）を先に、押さえ（補完）を後に並べる。m=1 が本線。"""
     kind = st["kind"]
     idx = np.flatnonzero(mask_row)
     P, O = pr[kind][i], odds[kind][i]
-    key = P[idx] * O[idx] if st.get("by") == "ev" else P[idx]
-    idx = idx[np.argsort(-key)]
-    return [dict(c=S.combo_str(kind, S.COMBOS[kind][j]), p=round(float(P[j]), 4), o=round(float(O[j]), 1)) for j in idx]
+    core = np.ones(len(idx), dtype=bool) if core_row is None else core_row[idx]
+    key = (P[idx] * O[idx] if st.get("by") == "ev" else P[idx]) + 1e6 * core
+    od = np.argsort(-key)
+    return [dict(c=S.combo_str(kind, S.COMBOS[kind][j]), p=round(float(P[j]), 4), o=round(float(O[j]), 1), m=int(c))
+            for j, c in zip(idx[od], core[od])]
 
 
 def day_json(D, T, P, strategies, model_tag, odds):
@@ -127,6 +141,7 @@ def day_json(D, T, P, strategies, model_tag, odds):
     met = S.race_metrics(pr)
     static = [st for st in strategies if not st.get("live")]
     masks = {st["id"]: S.tickets(pr, st, met, odds) for st in static}
+    cores = {st["id"]: S.tickets(pr, core_of(st), met, odds) for st in static}
     win = pr["win"]
     top2 = np.zeros_like(win)
     top3 = np.zeros_like(win)
@@ -152,7 +167,7 @@ def day_json(D, T, P, strategies, model_tag, odds):
                     picks={}, why={})
         for st in strategies:
             sid = st["id"]
-            race["picks"][sid] = [] if st.get("live") else _picks(pr, odds, st, masks[sid][i], i)
+            race["picks"][sid] = [] if st.get("live") else _picks(pr, odds, st, masks[sid][i], i, cores[sid][i])
             race["why"][sid] = "発売開始後、実際のオッズを取得してから買い目を出します。" if st.get("live") else pick_comment(st, race["picks"][sid])
         s = stad.setdefault(int(t.stadium), dict(code=int(t.stadium), name=STADIUMS[int(t.stadium)], title=t.title,
                                                  day=t.day, races=[]))
@@ -173,8 +188,9 @@ def set_live_picks(race, st, p120, odds120, odds_at, blend=None):
     for j, c in enumerate(S.TRI):
         pr["win"][0, c[0]] += P[0, j]
     od = {"tri": O}
-    mask = S.tickets(pr, st, S.race_metrics(pr), od)
-    race["picks"][st["id"]] = _picks(pr, od, st, mask[0], 0)
+    met = S.race_metrics(pr)
+    mask = S.tickets(pr, st, met, od)
+    race["picks"][st["id"]] = _picks(pr, od, st, mask[0], 0, S.tickets(pr, core_of(st), met, od)[0])
     race["odds_at"] = odds_at
     race["why"][st["id"]] = pick_comment(st, race["picks"][st["id"]], odds_at)
 

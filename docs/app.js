@@ -44,7 +44,7 @@
   const ln = (n) => `<span class="ln b${n}">${n}</span>`;
   function ticket(p, won, showOdds = true) {
     const c = typeof p === "string" ? p : p.c, sep = c.includes("=") ? "=" : "-";
-    return `<span class="tk${won ? " won" : ""}">${c.split(sep).map(ln).join(`<i>${sep}</i>`)}${showOdds && p.o ? `<i class="od num">${p.o >= 100 ? Math.round(p.o) : p.o.toFixed(1)}倍</i>` : ""}</span>`;
+    return `<span class="tk${won ? " won" : ""}${p.m === 0 ? " sub" : ""}">${c.split(sep).map(ln).join(`<i>${sep}</i>`)}${showOdds && p.o ? `<i class="od num">${p.o >= 100 ? Math.round(p.o) : p.o.toFixed(1)}倍</i>` : ""}</span>`;
   }
   const strat = (id) => S.stats.strategies.find((s) => s.id === id);
   const hitOf = (race, sid) => (race.result && race.result.hits && race.result.hits[sid]) || null;
@@ -52,8 +52,8 @@
   function picksHTML(race, sid) {
     const p = race.picks[sid];
     if (!p || !p.length) return `<span class="nopick">見送り</span>`;
-    const h = hitOf(race, sid);
-    return p.map((x) => ticket(x, h && h.combo === x.c)).join("");
+    const h = hitOf(race, sid), nsub = p.filter((x) => x.m === 0).length;
+    return p.map((x, i) => (nsub && x.m === 0 && (i === 0 || p[i - 1].m !== 0) ? `<span class="lbl osae">押さえ</span>` : "") + ticket(x, h && h.combo === x.c)).join("");
   }
 
   // ---- 成績の集計（stats.daily から期間を切り出す） ----
@@ -98,7 +98,7 @@
         <div class="meta"><b>${opts.showStadium || S.stadium === "all" ? esc(st.name) + " " : ""}${esc(race.rname)}</b> ${leftLabel(race)}<br>本命 ${ln(race.fav)} ${pct(race.boats[race.fav - 1].win)} ・ ${esc(race.boats[race.fav - 1].name)}</div>
         <div class="conf ${race.conf}" title="AI信頼度">${race.conf}</div>
         <div class="bars" aria-label="1着確率">${bars}</div>
-        <div class="picks"><span class="lbl">${s.label}</span>${picksHTML(race, sid)}</div>
+        <div class="picks"><span class="lbl">${s.label}${(race.picks[sid] || []).some((x) => x.m === 0) ? " 本線" : ""}</span>${picksHTML(race, sid)}</div>
         <p class="why">${avatar(sid, 18)}${esc((race.why || {})[sid] || "")}</p>
         ${res}
       </button></article>`);
@@ -231,11 +231,11 @@
     }
     cands.sort((a, b) => b.ev - a.ev);
     // 1レースに寄せすぎないよう、最大6レース程度に分散（1レースの上限は超えない）
-    const base = Math.min(perRace, Math.max(300, Math.floor(budget / Math.min(6, Math.max(1, cands.length)) / 100) * 100));
+    const base = Math.min(perRace, Math.max(400, Math.floor(budget / Math.min(6, Math.max(1, cands.length)) / 100) * 100));
     let left = budget; const plan = [];
     for (const c of cands) {
       const b = Math.floor(Math.min(base, left) / 100) * 100; if (b < 100) break;
-      const tk = c.r.picks[sid].slice().sort((x, y) => y.p * y.o - x.p * x.o).slice(0, b / 100);
+      const tk = c.r.picks[sid].slice().sort((x, y) => (y.m ?? 1) - (x.m ?? 1) || y.p * y.o - x.p * x.o).slice(0, b / 100);  // 本線を優先
       const w = tk.map((x) => 1 / Math.max(x.o, 1)), ws = w.reduce((a, x) => a + x, 0);
       const stakes = tk.map((x, i) => Math.max(100, Math.round((b * w[i]) / ws / 100) * 100));
       let sum = stakes.reduce((a, x) => a + x, 0);
