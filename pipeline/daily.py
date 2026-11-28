@@ -80,8 +80,8 @@ def main(today=None):
     got = []
     for d in days:
         for kind in "BK":
-            if str(d) in have[kind]:
-                continue  # 取り込み済みの日は再取得しない
+            if str(d) in have[kind] or (kind == "K" and d >= now.date()):
+                continue  # 取り込み済みの日は再取得しない。当日の確定成績は途中経過の恐れがあるので翌日に取る
             if download.fetch(kind, d, force=True) == "ok":
                 print("new", kind, d)
                 got.append(os.path.join(download.RAW, f"{kind}{d:%y%m%d}.TXT"))
