@@ -1,8 +1,7 @@
-name: daily-predict
+name: hourly-update
 on:
   schedule:
-    - cron: "47 22 * * *"   # 毎日 07:47 JST: 当日の予想公開 + 前日の採点
-    - cron: "17 14 * * *"   # 毎日 23:17 JST: 当日の結果を採点
+    - cron: "7 * * * *"   # 毎時7分: 予想公開・実オッズ反映・結果の採点
   workflow_dispatch:
 permissions:
   contents: write
@@ -10,7 +9,7 @@ concurrency: daily
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -22,5 +21,6 @@ jobs:
           git config user.name "boat-ai-bot"
           git config user.email "actions@users.noreply.github.com"
           git add data/parsed docs/data
-          git diff --cached --quiet || git commit -m "data: $(TZ=Asia/Tokyo date +%F) 予想・結果更新"
+          git diff --cached --quiet || git commit -m "data: $(TZ=Asia/Tokyo date +%F) $(TZ=Asia/Tokyo date +%H:%M) 更新"
+          git pull --rebase -q origin main
           git push

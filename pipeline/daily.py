@@ -1,46 +1,85 @@
-"""毎日の自動処理: データ取得 → 当日の予想を公開 → 前日までの結果で採点 → 成績更新。
+"""1時間ごとの自動処理。
+  1. 番組表・確定成績を取得し、当日の予想を公開（公開済みの買い目は書き換えない）
+  2. 発売中レースの実オッズを取得して「オッズ狙い」の買い目を更新（締切後は固定）
+  3. 終了したレースの結果を取得して採点、成績を更新
 usage: python daily.py [YYYY-MM-DD]   （省略時は日本時間の今日）
 """
 import sys, os, json, datetime as dt
 import numpy as np
 import lightgbm as lgb
-import download, parse, features, dataset, publish as PB, strategy as S, payout as PO
+import download, parse, features, dataset, live, publish as PB, strategy as S, payout as PO
 
-JST = dt.timezone(dt.timedelta(hours=9))
 LOOKBACK = 6
+ODDS_WINDOW_MIN = 90    # 締切までこの分数以内のレースのオッズを取得
+RESULT_DELAY_MIN = 12   # 締切からこの分数たったら結果を取りに行く
 
 
 def payout_boosters():
-    out = {}
-    for k in PO.KINDS:
-        p = os.path.join(PB.MODELS, f"payout_{k}.txt")
-        if os.path.exists(p):
-            out[k] = lgb.Booster(model_file=p)
-    return out
+    return {k: lgb.Booster(model_file=os.path.join(PB.MODELS, f"payout_{k}.txt")) for k in PO.KINDS
+            if os.path.exists(os.path.join(PB.MODELS, f"payout_{k}.txt"))}
+
+
+def day_probs(date, D, T, feats, booster, cal):
+    msk = T.date.values == date
+    Dd, Td = D[np.repeat(msk, 6)], T[msk].reset_index(drop=True)
+    return Dd, Td, PB.predict(Dd, feats, booster, cal)
 
 
 def make_day(date, D, T, feats, booster, cfg, pbs, tag):
-    msk = (T.date.values == date)
-    if not msk.any():
+    if not (T.date.values == date).any():
         return None
-    Dd = D[np.repeat(msk, 6)]
-    Td = T[msk].reset_index(drop=True)
-    P = PB.predict(Dd, feats, booster, cfg["cal"])
+    Dd, Td, P = day_probs(date, D, T, feats, booster, cfg["cal"])
     pr = S.all_probs(P)
     A, B = PO.race_arrays(Dd)
     odds = {k: PO.predict(b, k, pr, A, B) for k, b in pbs.items()}
-    return PB.day_json(Dd, Td, P, cfg["strategies"], tag, odds=odds)
+    return PB.day_json(Dd, Td, P, cfg["strategies"], tag, odds)
+
+
+def minutes_to(deadline, now):
+    h, m = map(int, deadline.split(":"))
+    return (h * 60 + m) - (now.hour * 60 + now.minute)
+
+
+def live_update(day, date, now, P_by, E_by, cfg):
+    """当日ぶんの実オッズ反映と結果採点。now: JST の現在時刻"""
+    kinds = {st["id"]: st["kind"] for st in cfg["strategies"]}
+    lives = [st for st in cfg["strategies"] if st.get("live")]
+    want_odds, want_res = [], []
+    for s in day["stadiums"]:
+        for r in s["races"]:
+            if "result" in r:
+                continue
+            left = minutes_to(r["deadline"], now)
+            if 0 < left <= ODDS_WINDOW_MIN and lives:
+                want_odds.append((date, s["code"], r["rno"]))
+            elif left <= -RESULT_DELAY_MIN:
+                want_res.append((date, s["code"], r["rno"]))
+    odds = live.fetch_many(live.fetch_odds3t, want_odds) if want_odds else {}
+    res = live.fetch_many(live.fetch_result, want_res) if want_res else {}
+    n_o = n_r = 0
+    for s in day["stadiums"]:
+        for r in s["races"]:
+            key = (s["code"], r["rno"])
+            if odds.get(key) and key in P_by:
+                for st in lives:
+                    PB.set_live_picks(r, st, P_by[key], odds[key][0], odds[key][1], E_by.get(key))
+                n_o += 1
+            if res.get(key):
+                x = res[key]
+                n_r += PB.apply_result(r, kinds, x["combos"], x["places"], x["refund_mask"])
+    print(f"live: odds {n_o}/{len(want_odds)} results {n_r}/{len(want_res)}")
 
 
 def main(today=None):
-    today = dt.date.fromisoformat(today) if today else dt.datetime.now(JST).date()
+    now = PB.now_jst()
+    is_now = today is None
+    today = dt.date.fromisoformat(today) if today else now.date()
     months = set()
     for i in range(LOOKBACK + 1):
         d = today - dt.timedelta(days=i)
         for kind in "BK":
-            r = download.fetch(kind, d)
-            print(kind, d, r)
-            if r == "ok":
+            if download.fetch(kind, d) == "ok":
+                print("new", kind, d)
                 months.add(f"{d:%Y-%m}")
     if months:
         parse.build(months)
@@ -50,25 +89,47 @@ def main(today=None):
     feats = cfg["feats"]
     assert feats == feats0, "特徴量の定義がモデルと一致しません"
     pbs = payout_boosters()
+    stats = json.load(open(os.path.join(PB.OUT, "stats.json")))
+    sids = [st["id"] for st in cfg["strategies"]]
+    changed = False
     for i in range(LOOKBACK, -1, -1):
         date = str(today - dt.timedelta(days=i))
         path = os.path.join(PB.OUT, "pred", f"{date}.json")
         msk = T.date.values == date
         if not msk.any():
             continue
+        before = None
         if os.path.exists(path):
             day = json.load(open(path))
+            before = json.dumps(day, sort_keys=True)
         elif i == 0 or not T.valid.values[msk].any():
             day = make_day(date, D, T, feats, booster, cfg, pbs, cfg["model_tag"])  # 結果が出る前の日だけ新規作成
         else:
             continue
+        if i == 0 and is_now:
+            Dd, Td, P = day_probs(date, D, T, feats, booster, cfg["cal"])
+            est = PO.predict(pbs["tri"], "tri", S.all_probs(P), *PO.race_arrays(Dd)) if "tri" in pbs else None
+            P_by = {(int(t.stadium), int(t.rno)): P[k] for k, t in enumerate(Td.itertuples())}
+            E_by = {} if est is None else {(int(t.stadium), int(t.rno)): est[k] for k, t in enumerate(Td.itertuples())}
+            try:
+                live_update(day, date, now, P_by, E_by, cfg)
+            except Exception as e:  # サイト側の不調で全体を止めない
+                print("live update failed:", e)
         n = PB.grade(day, D[np.repeat(msk, 6)], T[msk].reset_index(drop=True), cfg["strategies"])
-        print(date, "graded", n)
-        PB.dump(day, path)
-    stats = json.load(open(os.path.join(PB.OUT, "stats.json")))
-    stats["live"] = PB.live_stats(cfg["strategies"], cfg["launch_date"])
-    PB.dump(stats, os.path.join(PB.OUT, "stats.json"))
-    PB.write_index()
+        if n:
+            print(date, "graded", n)
+        if json.dumps(day, sort_keys=True) != before:  # 変化があったときだけ書き出す（無駄なコミットを避ける）
+            day["generated_at"] = PB.now_jst().strftime("%Y-%m-%d %H:%M")
+            PB.dump(day, path)
+            changed = True
+        row = PB.day_row(day, sids)
+        if row and date >= cfg["launch_date"]:
+            PB.upsert_daily(stats, date, row)
+    stats["launch_date"] = cfg["launch_date"]
+    if changed:
+        PB.dump(stats, os.path.join(PB.OUT, "stats.json"))
+        PB.write_index()
+    print("changed" if changed else "no change")
 
 
 if __name__ == "__main__":
