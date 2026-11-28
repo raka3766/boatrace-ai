@@ -1,0 +1,75 @@
+# ボートAI予想
+
+全国24場のボートレースを独自AIで毎朝予想し、結果が出たら自動で答え合わせをするアプリです。
+スマホ（Android / iPhone）のブラウザで開き、「ホーム画面に追加」するとアプリのように使えます（PWA）。
+
+## 仕組み
+
+```
+公式サイトの番組表(B)・競走成績(K)
+        │  pipeline/download.py, parse.py
+        ▼
+data/parsed/*.csv.gz   … 2022-07 以降の全レース（約24万レース）
+        │  pipeline/features.py   ← その日より前の結果だけで特徴量を作る（リーク防止）
+        ▼
+着順モデル (pipeline/model.py)
+  ・LightGBM を Plackett-Luce 尤度（1〜3着の並び）のカスタム目的関数で学習
+  ・「誰が1着か」で2・3着の出やすさが変わる展開を、枠番どうしの補正行列で学習
+  ・3連単120通りの確率を出力
+        │
+配当推定モデル (pipeline/payout.py)
+  ・過去の払戻金から「当たったらいくら付くか」を推定（オッズ取得なしで期待値を計算）
+        │
+予想タイプ (pipeline/strategy.py)   … 確率と期待値から買い目を選ぶ
+        ▼
+docs/data/pred/YYYY-MM-DD.json → docs/（静的サイト / GitHub Pages）
+```
+
+## 予想タイプとブラインド検証の成績
+
+検証方法: テスト期間（2026-09-01〜11-27, 13,164レース）の結果を一切学習に使っていないモデルで予想し、
+あとから実際の結果・払戻金と照合。各タイプの設定は、それより前の検証期間（2026-06〜08）だけで決定。
+
+最新の数字はアプリの「成績」タブ（`docs/data/stats.json`）を参照してください。
+
+## 自動運用（GitHub Actions）
+
+| ワークフロー | タイミング | 内容 |
+|---|---|---|
+| `daily.yml` | 毎日 07:47 / 23:17 JST | 当日の番組表を取得して予想を公開、確定した結果で採点し成績を更新 |
+| `retrain.yml` | 毎週月曜 02:23 JST | 最新の結果まで含めて着順モデルを再学習 |
+
+公開済みの買い目は後から書き換えません（採点時は結果を追記するだけ）。
+
+## セットアップ
+
+1. このリポジトリを GitHub に push
+2. Settings → Pages → Source を「Deploy from a branch」、Branch を `main` / `/docs` に設定
+3. Settings → Actions → General → Workflow permissions を「Read and write」に設定
+4. `https://<ユーザー名>.github.io/<リポジトリ名>/` をスマホで開く
+
+## 手元で動かす
+
+```bash
+pip install -r requirements.txt
+python pipeline/daily.py            # 今日の予想と採点
+python -m http.server -d docs 8000  # http://localhost:8000
+```
+
+モデルを一から作り直す場合:
+
+```bash
+python pipeline/download.py 2022-07-01 2026-11-28
+python pipeline/parse.py
+cd pipeline
+BOAT_SCRATCH=/tmp python train.py 2026-06-01 2026-09-01   # ウォークフォワード学習
+BOAT_SCRATCH=/tmp python tune.py                          # 配当推定モデル
+BOAT_SCRATCH=/tmp python select_strategies.py             # 予想タイプの設定を検証期間で選定
+BOAT_SCRATCH=/tmp python finalize.py                      # 成績集計・本番モデル保存・予想JSON生成
+```
+
+## 注意
+
+- 予想は的中や利益を保証するものではありません。舟券の控除率は約25%です。
+- 直前情報（展示タイム・実オッズ・天候）は使っていません。購入前に公式サイトで確認してください。
+- データ出典: BOAT RACE オフィシャルウェブサイト。取得は1日数ファイルに抑えています。
