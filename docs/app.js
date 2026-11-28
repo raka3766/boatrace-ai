@@ -10,8 +10,9 @@
     open: new Set(), cache: {}, liveOnly: store.get("liveOnly", "1") === "1", period: store.get("period", "30"),
     budget: +store.get("budget", 3000), perRace: +store.get("perRace", 1000), planType: store.get("planType", "auto") };
   const TABS = ["home", "yoso", "yosan", "seiseki", "kaisetsu"];
-  const TONE = { odds: "#0b84d8", sanpuku: "#1c9a4b", balance: "#8a4fd3", chuana: "#d98a00", ana: "#de322c", oana: "#d14a9c" };
+  const TONE = { gensen: "#0f8f8f", odds: "#0b84d8", sanpuku: "#1c9a4b", balance: "#8a4fd3", chuana: "#d98a00", ana: "#de322c", oana: "#d14a9c" };
   const GLYPH = {
+    gensen: '<circle cx="20" cy="20" r="10" fill="none" stroke="#fff" stroke-width="3"/><circle cx="20" cy="20" r="3.5" fill="#fff"/><path d="M20 5v6M20 29v6M5 20h6M29 20h6" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>',
     odds: '<polyline points="9,27 16,20 22,24 31,12" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><circle cx="31" cy="12" r="3" fill="#fff"/>',
     sanpuku: '<polygon points="20,9 31,29 9,29" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>',
     balance: '<path d="M20 9v22M10 14h20M10 14l-4 9h8zM30 14l-4 9h8zM14 31h12" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>',
@@ -205,7 +206,7 @@
     const day = S.day, s = strat(S.type);
     main.appendChild(typeBar(S.type, (id) => { S.type = id; store.set("type", id); render(); }));
     const r30 = agg(S.type, periodFrom("30"));
-    main.appendChild(el(`<p class="typedesc">${avatar(S.type, 30)}<span><b>${esc(s.who)}</b>：${esc(s.desc)}。${r30.bets ? `直近30日 的中率 <b class="num">${pct(r30.hit_rate, 1)}</b>・回収率 <b class="num">${pct(r30.roi, 1)}</b>` : "実績は公開後から集計します"}${s.live ? "。締切の約1時間半前から1時間ごとにオッズを取り直します" : ""}</span></p>`));
+    main.appendChild(el(`<p class="typedesc">${avatar(S.type, 30)}<span><b>${esc(s.who)}</b>：${esc(s.desc)}。${r30.bets ? `直近30日 的中率 <b class="num">${pct(r30.hit_rate, 1)}</b>・回収率 <b class="num">${pct(r30.roi, 1)}</b>` : "実績は集計中です"}${s.live ? "。締切の約1時間半前から1時間ごとにオッズを取り直します" : ""}</span></p>`));
     const sum = daySummary(day); if (sum) main.appendChild(sum);
     const anyOpen = allRaces(day).some(([, r]) => isOpen(r));
     if (anyOpen) {
@@ -323,9 +324,13 @@
     const d = st.daily, last = d.dates.slice(-7).reverse();
     main.appendChild(el(`<section class="card"><h2>日別の回収率</h2><p class="sub">直近7日。赤は100%超え</p><div class="tblwrap"><table><thead><tr><th class="l">日付</th>${st.strategies.map((s) => `<th>${esc(s.name)}</th>`).join("")}</tr></thead><tbody>
       ${last.map((dt) => `<tr><td class="num">${dt.slice(5).replace("-", "/")}</td>${st.strategies.map((s) => { const r = agg(s.id, dt, dt); return `<td class="num roi${r.roi >= 1 ? " up" : ""}">${r.bets ? pct(r.roi) : "-"}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div></section>`));
-    main.appendChild(el(`<section class="card"><h2>ブラインド検証</h2><p class="sub">${bt.from} 〜 ${bt.to}（${yen(bt.n_races)}レース）。この期間の結果を一切学習に使っていないモデルで予想し、あとから実際の結果・払戻金と照合しました。</p>
+    const lg = bt.long;
+    if (lg) main.appendChild(el(`<section class="card"><h2>長期検証</h2><p class="sub">${lg.from} 〜 ${lg.to} より前（${yen(lg.n_races)}レース）。各時点で「それより前のデータだけ」で学習したモデルの予想を、実際の結果と照合。買い目の設定はこの期間の成績で決めています。オッズ狙いは確定オッズを集めた ${lg.odds_from} 〜 ${lg.odds_to} のみ。</p>
+      <div class="tblwrap"><table><thead><tr><th class="l">予想タイプ</th><th>的中率</th><th>回収率</th><th>平均配当</th><th>購入R</th></tr></thead><tbody>
+      ${st.strategies.map((s) => { const r = lg.rows[s.id]; return r ? `<tr><td>${esc(s.name)}</td><td class="num">${pct(r.hit_rate, 1)}</td><td class="num roi${r.roi >= 1 ? " up" : ""}">${pct(r.roi, 1)}</td><td class="num">${yen(r.avg_pay)}円</td><td class="num">${yen(r.races)}</td></tr>` : ""; }).join("")}</tbody></table></div></section>`));
+    main.appendChild(el(`<section class="card"><h2>ブラインド検証</h2><p class="sub">${bt.from} 〜 ${bt.to}（${yen(bt.n_races)}レース）。学習にも設定選びにも一切使っていない期間です。期間が短いので、当たりの少ないタイプほど数字が上下します。オッズ狙いは確定オッズでの検証で、実際は締切前のオッズで買うため下振れすることがあります。</p>
       <div class="tblwrap"><table><thead><tr><th class="l">予想タイプ</th><th>的中率</th><th>回収率</th><th>平均配当</th><th>購入R</th><th>点/R</th></tr></thead><tbody>
-      ${st.strategies.map((s) => { const r = bt.rows[s.id]; return r ? `<tr><td>${esc(s.name)}</td><td class="num">${pct(r.hit_rate, 1)}</td><td class="num roi${r.roi >= 1 ? " up" : ""}">${pct(r.roi, 1)}</td><td class="num">${yen(r.avg_pay)}円</td><td class="num">${yen(r.races)}</td><td class="num">${(r.bets / r.races).toFixed(1)}</td></tr>` : `<tr><td>${esc(s.name)}</td><td colspan="5" class="muted" style="text-align:center">過去のオッズがないため検証なし。公開後の実績のみ</td></tr>`; }).join("")}</tbody></table></div></section>`));
+      ${st.strategies.map((s) => { const r = bt.rows[s.id]; return r ? `<tr><td>${esc(s.name)}</td><td class="num">${pct(r.hit_rate, 1)}</td><td class="num roi${r.roi >= 1 ? " up" : ""}">${pct(r.roi, 1)}</td><td class="num">${yen(r.avg_pay)}円</td><td class="num">${yen(r.races)}</td><td class="num">${(r.bets / r.races).toFixed(1)}</td></tr>` : ""; }).join("")}</tbody></table></div></section>`));
     main.appendChild(el(`<section class="card"><h2>AIの基礎精度</h2><p class="sub">同じブラインド検証期間での数値</p>
       <div class="tblwrap"><table><thead><tr><th class="l">指標</th><th>AI</th><th>比較</th></tr></thead><tbody>
       <tr><td>本命艇が1着</td><td class="num">${pct(m.win_acc, 1)}</td><td>1号艇固定 <span class="num">${pct(m.lane1_rate, 1)}</span></td></tr>
@@ -343,13 +348,14 @@
     const m = S.stats.model;
     main.appendChild(el(`<section class="card"><h2>このアプリについて</h2>
       <p>全国24場の全レースを、独自のAIモデルが予想します。1時間ごとに、発売中レースのオッズと終了したレースの結果を取り込み、答え合わせをして成績に反映します。</p>
-      <h3>6人の予想師</h3>
+      <h3>${S.stats.strategies.length}人の予想師</h3>
       <div class="whos">${S.stats.strategies.map((s) => `<div class="allrow">${avatar(s.id, 36)}<div><b>${esc(s.who)}</b> <span class="muted">${esc(s.name)}・${s.label}</span><p class="why" style="margin:2px 0 0">${esc(s.desc)}。</p></div></div>`).join("")}</div>
       <h3>予想の仕組み</h3>
       <ul><li><b>データ</b>：公式の番組表と競走成績 約${Math.round(m.train_races / 10000)}万レース分。選手の枠別成績・平均スタートタイミング・直近の調子・当地相性、モーターの近況、場ごとの枠の有利不利を独自に集計。</li>
       <li><b>着順モデル</b>：6艇の着順の並びそのものを学習し、「誰が1着か」で2・3着が変わる展開も考慮して、3連単120通りの確率を計算。</li>
       <li><b>配当の推定</b>：過去の払戻金から「当たったらいくら付くか」を推定。確率×配当＝期待値で買い目を絞ります。</li>
-      <li><b>オッズ狙い</b>：締切の約1時間半前から実際のオッズを取得し、AI確率4%以上・期待値1.25以上の買い目を選びます。発売序盤はオッズが跳ねやすいので、推定最終オッズの1.5倍を上限に判定します。</li></ul>
+      <li><b>オッズ狙い</b>：締切の約1時間半前から実際のオッズを取得し、「AIの確率のわりにオッズが高い」買い目を選びます。過去5か月の確定オッズで検証して基準を決めました。</li>
+      <li><b>買い目の基準</b>：約25万レースぶんの検証で、年ごとに安定して回収率が高かった設定を採用。期待値の低いレースは見送るので、買い目の出ないレースが多くなります。</li></ul>
       <h3>更新のタイミング</h3>
       <p>毎時おおむね7分ごろに更新します（混雑で数分〜数十分遅れることがあります）。オッズは取得時点のもので、締切までに変わります。</p>
       <h3>注意</h3>

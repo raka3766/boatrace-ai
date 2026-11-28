@@ -25,14 +25,18 @@ def day_probs(date, D, T, feats, booster, cal):
     return Dd, Td, PB.predict(Dd, feats, booster, cal)
 
 
+def est_odds(Dd, P_raw, pbs):
+    """推定オッズ。配当推定モデルは補正前の確率で学習しているので、補正前を渡す。"""
+    pr = S.all_probs(P_raw)
+    A, B = PO.race_arrays(Dd)
+    return {k: PO.predict(b, k, pr, A, B) for k, b in pbs.items()}
+
+
 def make_day(date, D, T, feats, booster, cfg, pbs, tag):
     if not (T.date.values == date).any():
         return None
     Dd, Td, P = day_probs(date, D, T, feats, booster, cfg["cal"])
-    pr = S.all_probs(P)
-    A, B = PO.race_arrays(Dd)
-    odds = {k: PO.predict(b, k, pr, A, B) for k, b in pbs.items()}
-    return PB.day_json(Dd, Td, P, cfg["strategies"], tag, odds)
+    return PB.day_json(Dd, Td, PB.calibrate(P, cfg.get("tail")), cfg["strategies"], tag, est_odds(Dd, P, pbs))
 
 
 def minutes_to(deadline, now):
@@ -40,21 +44,40 @@ def minutes_to(deadline, now):
     return (h * 60 + m) - (now.hour * 60 + now.minute)
 
 
-def live_update(day, date, now, P_by, E_by, cfg):
+def archive_odds(date, now, snaps):
+    """取得したオッズを保存しておく（締切何分前のオッズかも記録）。将来の検証・調整用。"""
+    if not snaps:
+        return
+    path = os.path.join(PB.ROOT, "data", "odds_live", f"{date}.npz")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    old = {}
+    if os.path.exists(path):
+        z = np.load(path)
+        old = {int(k): (o, int(m)) for k, o, m in zip(z["keys"], z["odds"], z["mins"])}
+    for (jcd, rno), (o, mins) in snaps.items():
+        old[jcd * 100 + rno] = (np.asarray(o, dtype=np.float32), mins)   # レースごとに最新（締切に最も近い）を残す
+    ks = sorted(old)
+    np.savez_compressed(path, keys=np.array(ks, dtype=np.int32), odds=np.stack([old[k][0] for k in ks]),
+                        mins=np.array([old[k][1] for k in ks], dtype=np.int16))
+
+
+def live_update(day, date, now, P_by, cfg):
     """当日ぶんの実オッズ反映と結果採点。now: JST の現在時刻"""
     kinds = {st["id"]: st["kind"] for st in cfg["strategies"]}
     lives = [st for st in cfg["strategies"] if st.get("live")]
-    want_odds, want_res = [], []
+    want_odds, want_res, dl = [], [], {}
     for s in day["stadiums"]:
         for r in s["races"]:
             if "result" in r:
                 continue
             left = minutes_to(r["deadline"], now)
+            dl[(s["code"], r["rno"])] = r["deadline"]
             if 0 < left <= ODDS_WINDOW_MIN and lives:
                 want_odds.append((date, s["code"], r["rno"]))
             elif left <= -RESULT_DELAY_MIN:
                 want_res.append((date, s["code"], r["rno"]))
     odds = live.fetch_many(live.fetch_odds3t, want_odds) if want_odds else {}
+    archive_odds(date, now, {k: (v[0], minutes_to(dl[k], now)) for k, v in odds.items() if v})
     res = live.fetch_many(live.fetch_result, want_res) if want_res else {}
     n_o = n_r = 0
     for s in day["stadiums"]:
@@ -62,7 +85,7 @@ def live_update(day, date, now, P_by, E_by, cfg):
             key = (s["code"], r["rno"])
             if odds.get(key) and key in P_by:
                 for st in lives:
-                    PB.set_live_picks(r, st, P_by[key], odds[key][0], odds[key][1], E_by.get(key))
+                    PB.set_live_picks(r, st, P_by[key], odds[key][0], odds[key][1], cfg.get("blend"))
                 n_o += 1
             if res.get(key):
                 x = res[key]
@@ -110,13 +133,25 @@ def main(today=None):
             day = make_day(date, D, T, feats, booster, cfg, pbs, cfg["model_tag"])  # 結果が出る前の日だけ新規作成
         else:
             continue
+        if i == 0 and is_now and before is not None:
+            # 予想タイプが後から増えた場合、まだ締切前のレースにだけ新タイプの買い目を足す（既存の買い目は変えない）
+            sids_all = {st["id"] for st in cfg["strategies"]}
+            if any(sids_all - set(r["picks"]) for s in day["stadiums"] for r in s["races"]):
+                fresh = make_day(date, D, T, feats, booster, cfg, pbs, cfg["model_tag"])
+                fr = {(s["code"], r["rno"]): r for s in fresh["stadiums"] for r in s["races"]}
+                for s in day["stadiums"]:
+                    for r in s["races"]:
+                        f = fr.get((s["code"], r["rno"]))
+                        if f and "result" not in r and minutes_to(r["deadline"], now) > 0:
+                            for sid in sids_all - set(r["picks"]):
+                                r["picks"][sid] = f["picks"][sid]
+                                r.setdefault("why", {})[sid] = f["why"][sid]
         if i == 0 and is_now:
             Dd, Td, P = day_probs(date, D, T, feats, booster, cfg["cal"])
-            est = PO.predict(pbs["tri"], "tri", S.all_probs(P), *PO.race_arrays(Dd)) if "tri" in pbs else None
+            P = PB.calibrate(P, cfg.get("tail"))
             P_by = {(int(t.stadium), int(t.rno)): P[k] for k, t in enumerate(Td.itertuples())}
-            E_by = {} if est is None else {(int(t.stadium), int(t.rno)): est[k] for k, t in enumerate(Td.itertuples())}
             try:
-                live_update(day, date, now, P_by, E_by, cfg)
+                live_update(day, date, now, P_by, cfg)
             except Exception as e:  # サイト側の不調で全体を止めない
                 print("live update failed:", e)
         n = PB.grade(day, D[np.repeat(msk, 6)], T[msk].reset_index(drop=True), cfg["strategies"])

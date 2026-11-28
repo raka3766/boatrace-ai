@@ -36,6 +36,14 @@ def predict(D, feats, booster, cal):
     return M.trifecta_probs(s, cal)
 
 
+def calibrate(P, tail):
+    """確率の裾の補正（予測確率→実際の的中頻度の単調写像）。tail が無ければそのまま。"""
+    if not tail:
+        return P
+    q = np.exp(np.interp(np.log(np.maximum(P, 1e-12)), np.log(tail[0]), np.log(tail[1])))
+    return q / q.sum(1, keepdims=True)
+
+
 # ---------------- 理由コメント ----------------
 
 def race_comment(stadium, boats, win, sl_win1):
@@ -75,22 +83,30 @@ def race_comment(stadium, boats, win, sl_win1):
     return s
 
 
-ZONE = {"sanpuku": "上位3艇を順不同で押さえる", "balance": "確率上位かつ期待値0.85以上に限定",
-        "chuana": "推定10〜30倍で期待値1.0以上の買い目のみ", "ana": "推定30〜100倍ゾーンを期待値順に",
-        "oana": "推定100倍超で期待値1.1以上の買い目のみ", "odds": "実オッズ×AI確率の期待値が高い買い目"}
-SKIP = {"sanpuku": "3着内が絞れず期待値も不足のため見送り", "balance": "期待値0.85以上の買い目がなく見送り",
-        "chuana": "10〜30倍ゾーンに妙味のある買い目がなく見送り", "ana": "30〜100倍ゾーンに期待値の合う買い目がなく見送り",
-        "oana": "万舟ゾーンに期待値の合う買い目がなく見送り", "odds": "実オッズで期待値1.25以上（確率4%以上）の買い目がなく見送り"}
+def zone_text(st):
+    """買い目の選び方を設定値から文章にする"""
+    kind = "実オッズ" if st.get("live") else "推定"
+    parts = []
+    if "omin" in st and st.get("omax", 1e9) < 1e8:
+        parts.append(f"{kind}{st['omin']:g}〜{st['omax']:g}倍")
+    elif "omin" in st:
+        parts.append(f"{kind}{st['omin']:g}倍以上")
+    if st.get("pmin"):
+        parts.append(f"AI確率{st['pmin'] * 100:g}%以上")
+    if "ev" in st:
+        parts.append(f"期待値{st['ev']:g}以上")
+    return "・".join(parts)
 
 
-def pick_comment(sid, picks, odds_at=None):
+def pick_comment(st, picks, odds_at=None):
+    zone = zone_text(st)
     if not picks:
-        return SKIP.get(sid, "条件に合う買い目がなく見送り")
+        return f"{zone}の買い目がなく見送り。"
     t = max(picks, key=lambda x: x["p"] * x["o"])
-    kind = "実オッズ" if sid == "odds" else "推定"
-    s = f"{ZONE.get(sid, '')}。{t['c']}はAI確率{t['p'] * 100:.1f}%・{kind}{t['o']:.1f}倍で期待値{t['p'] * t['o']:.2f}"
-    if sid == "odds" and odds_at:
-        s += f"（{odds_at}時点のオッズ。締切までに変動します）"
+    kind = "実オッズ" if st.get("live") else "推定"
+    s = f"{zone}で選定。{t['c']}はAI確率{t['p'] * 100:.1f}%・{kind}{t['o']:.1f}倍で期待値{t['p'] * t['o']:.2f}"
+    if st.get("live") and odds_at:
+        s += "（確定オッズでの検証）" if odds_at == "確定" else f"（{odds_at}時点のオッズ。締切までに変動します）"
     return s + "。"
 
 
@@ -137,7 +153,7 @@ def day_json(D, T, P, strategies, model_tag, odds):
         for st in strategies:
             sid = st["id"]
             race["picks"][sid] = [] if st.get("live") else _picks(pr, odds, st, masks[sid][i], i)
-            race["why"][sid] = "発売開始後、実際のオッズを取得してから買い目を出します。" if st.get("live") else pick_comment(sid, race["picks"][sid])
+            race["why"][sid] = "発売開始後、実際のオッズを取得してから買い目を出します。" if st.get("live") else pick_comment(st, race["picks"][sid])
         s = stad.setdefault(int(t.stadium), dict(code=int(t.stadium), name=STADIUMS[int(t.stadium)], title=t.title,
                                                  day=t.day, races=[]))
         s["races"].append(race)
@@ -145,18 +161,22 @@ def day_json(D, T, P, strategies, model_tag, odds):
                 stadiums=[stad[k] for k in sorted(stad)])
 
 
-def set_live_picks(race, st, p120, odds120, odds_at, est120=None):
+def set_live_picks(race, st, p120, odds120, odds_at, blend=None):
     """実オッズで「オッズ狙い」の買い目を更新する。
-    発売序盤は票が少なくオッズが跳ねやすいので、推定最終オッズの1.5倍を上限として期待値を判定する。"""
-    pr = {"tri": np.asarray(p120, dtype=float)[None, :], "win": np.zeros((1, 6))}
+    blend=(a,b) があれば、AI確率と市場オッズを統合した確率で期待値を計算する。"""
+    P = np.asarray(p120, dtype=float)[None, :]
+    O = np.asarray(odds120, dtype=float)[None, :]
+    if blend:
+        import market
+        P = market.blend(P, O, blend[0], blend[1])
+    pr = {"tri": P, "win": np.zeros((1, 6))}
     for j, c in enumerate(S.TRI):
-        pr["win"][0, c[0]] += pr["tri"][0, j]
-    od = {"tri": np.asarray(odds120, dtype=float)[None, :]}
-    capped = od if est120 is None else {"tri": np.minimum(od["tri"], 1.5 * np.asarray(est120, dtype=float)[None, :])}
-    mask = S.tickets(pr, st, S.race_metrics(pr), capped)
+        pr["win"][0, c[0]] += P[0, j]
+    od = {"tri": O}
+    mask = S.tickets(pr, st, S.race_metrics(pr), od)
     race["picks"][st["id"]] = _picks(pr, od, st, mask[0], 0)
     race["odds_at"] = odds_at
-    race["why"][st["id"]] = pick_comment(st["id"], race["picks"][st["id"]], odds_at)
+    race["why"][st["id"]] = pick_comment(st, race["picks"][st["id"]], odds_at)
 
 
 # ---------------- 採点 ----------------

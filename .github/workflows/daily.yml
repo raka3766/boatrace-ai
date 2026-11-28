@@ -20,7 +20,7 @@ jobs:
         run: |
           git config user.name "boat-ai-bot"
           git config user.email "actions@users.noreply.github.com"
-          git add data/parsed docs/data
+          git add data/parsed data/odds_live docs/data
           git diff --cached --quiet || git commit -m "data: $(TZ=Asia/Tokyo date +%F) $(TZ=Asia/Tokyo date +%H:%M) 更新"
           git pull --rebase -q origin main
           git push
