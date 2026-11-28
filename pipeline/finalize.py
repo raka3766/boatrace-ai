@@ -13,17 +13,33 @@ SCRATCH = os.environ.get("BOAT_SCRATCH", "/tmp")
 NO_TRAIN = "--no-train" in sys.argv
 BACKFILL_DAYS = 30
 A = ("pmax", 0, 1.01)
-META = {  # id: (名前, 券種ラベル, 予想師, ひとこと, 説明)
-    "odds": ("オッズ狙い", "3連単", "オッズ職人", "実際のオッズを見て、売れていない割に来る買い目を拾う",
-             "発売中の実オッズとAI確率を掛け合わせ、市場が過小評価している買い目だけを狙う"),
-    "gensen": ("厳選", "3連単", "見送り名人", "ほとんどのレースを見送り、期待値が合うときだけ1点で勝負する",
-               "AI確率が高く、推定配当から見て期待値1.0以上の買い目だけ。長期検証で回収率が最も高い"),
-    "sanpuku": ("3連複", "3連複", "カタメ先生", "当てることを最優先。3連複で手堅く拾う守りの人", "上位3艇を順不同で。期待値の低い組は切る"),
-    "balance": ("バランス", "3連単", "バランス博士", "確率と配当の釣り合いを計算する理論派", "3連単を確率と期待値の両方で絞る標準型"),
-    "chuana": ("中穴", "3連単", "中穴ハンター", "10倍台〜の“ちょうどいい配当”だけを待って撃つ", "推定10倍以上の中配当で、人気の割に来る確率が高い買い目だけ"),
-    "ana": ("穴狙い", "3連単", "穴党キャプテン", "30〜100倍の高配当ゾーンを攻める勝負師", "推定30〜100倍の高配当ゾーンから期待値の高い順に"),
-    "oana": ("大穴", "3連単", "万舟ドリーマー", "めったに当たらないが当たれば万舟。夢を買う人", "推定100倍超の万舟券狙い"),
+META = {  # id: (名前, 予想師, ひとこと, 説明, 狙い（コメント用）)
+    "odds": ("オッズ狙い", "オッズ職人", "実際のオッズを見て、売れていない割に来る買い目を拾う",
+             "発売中の実オッズとAI確率を掛け合わせ、市場が過小評価している買い目だけを狙う",
+             "実際のオッズがAIの確率に比べて高すぎる（＝売れていない）買い目を探し、期待値の高い順に買う"),
+    "gensen": ("厳選", "見送り名人", "ほとんどのレースを見送り、期待値が合うときだけ1点で勝負する",
+               "AI確率が高く、推定配当から見て期待値1.0以上の買い目だけを1点で",
+               "当たる確率が高く、しかも配当が見合う買い目が1つだけあるレースを待ち、1点で勝負する"),
+    "kaishu": ("回収率重視", "ソロバン師匠", "当てるより増やす。期待値1.0以上がそろったレースだけ買う",
+               "期待値1.0以上の買い目が複数そろうレースだけに絞り、長期の回収率を最優先する",
+               "的中率よりも回収率を優先し、期待値1.0以上の買い目が2点以上そろったレースだけを買う"),
+    "tekichu": ("的中率重視", "アテル名人", "3連単を広めに押さえて、とにかく当てにいく",
+                "本命が堅いレースで3連単を確率順に広く買い、3連単の的中率を最優先する",
+                "3連単を確率の高い順に広く押さえて的中率を最優先する。極端に期待値の低い買い目だけ外す"),
+    "sanpuku": ("3連複", "カタメ先生", "3連複は当たりやすいので点数を絞り、手堅く拾う",
+                "上位3艇を順不同で。当たりやすい券種なので少点数に絞る",
+                "3着以内に入る3艇を順不同で当てる。20通りしかなく当たりやすいので、少ない点数に絞る"),
+    "balance": ("バランス", "バランス博士", "確率と配当の釣り合いを計算する理論派",
+                "3連単を確率と期待値の両方で絞る標準型", "当たる確率が高めで、配当も見合う3連単を中心に組む標準型"),
+    "chuana": ("中穴", "中穴ハンター", "10倍台〜の“ちょうどいい配当”を多めの点数で狙う",
+               "推定10倍以上の中配当ゾーンで、人気の割に来る確率が高い買い目を多めに",
+               "10倍以上の中配当ゾーンで、売れている割に来る確率が高い買い目を探す。1点あたりは当たりにくいので点数を多めにする"),
+    "oana": ("大穴", "万舟ドリーマー", "めったに当たらないので点数を多く。当たれば万舟",
+             "推定100倍超の万舟券を、多めの点数で狙う",
+             "100倍超の万舟券だけを狙う。1点ずつはほとんど当たらないので、点数を多くして網を広げる"),
 }
+ORDER = ("gensen", "kaishu", "tekichu", "sanpuku", "balance", "chuana", "oana")
+KLABEL = {"tri": "3連単", "trio": "3連複"}
 
 W = pickle.load(open(os.path.join(SCRATCH, "wf_morning.pkl"), "rb"))
 TU = pickle.load(open(os.path.join(SCRATCH, "tune2.pkl"), "rb"))
@@ -31,10 +47,11 @@ OT = json.load(open(os.path.join(SCRATCH, "odds_tune.json")))
 USE_CAL = os.environ.get("BOAT_CAL", "1") == "1"
 tail = TU["tail"] if USE_CAL else None
 strategies = [dict(id="odds", kind="tri", live=True, by="ev", cond=A, **OT["params"])]
-strategies += [dict(TU["chosen"][("cal" if USE_CAL else "raw", sid)], id=sid) for sid in ("gensen", "sanpuku", "balance", "chuana", "ana", "oana")]
+strategies += [dict(TU["chosen"][("cal" if USE_CAL else "raw", sid)], id=sid) for sid in ORDER]
 for s in strategies:
-    s["name"], s["label"], s["who"], s["tagline"], s["desc"] = META[s["id"]]
-    s["icon"] = ""
+    s["name"], s["who"], s["tagline"], s["desc"], s["aim"] = META[s["id"]]
+    s["label"], s["icon"] = KLABEL[s["kind"]], ""
+    s["min"] = int(s.get("fill") or s.get("min_pts") or 1)
 T, P_raw, feats, EST = W["T"], W["P"].astype(np.float64), W["feats"], W["odds"]
 has = P_raw.sum(1) > 0
 P = P_raw.copy()
@@ -93,7 +110,7 @@ model_stats = dict(win_acc=float((fav == t3[:, 0]).mean()), lane1_rate=float((t3
 print(model_stats)
 old_cfg = json.load(open(os.path.join(PB.MODELS, "config.json"))) if os.path.exists(os.path.join(PB.MODELS, "config.json")) else {}
 launch = old_cfg.get("launch_date", str(d.max()))
-pub = [{k: s[k] for k in ("id", "name", "icon", "label", "desc", "kind", "who", "tagline")} | {"live": bool(s.get("live"))}
+pub = [{k: s[k] for k in ("id", "name", "icon", "label", "desc", "kind", "who", "tagline", "aim", "min")} | {"live": bool(s.get("live"))}
        for s in strategies]
 stats = dict(updated=str(d[v].max()), strategies=pub, model=model_stats, launch_date=launch,
              backtest={"from": dates[0], "to": dates[-1], "n_races": int(len(Tt)), "rows": rows,

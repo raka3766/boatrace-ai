@@ -42,30 +42,45 @@ years = SETS["cal"]["sel"][1].date.str[:4].values
 A = ("pmax", 0, 1.01)
 def G(base, **grid):
     return [dict(base, **dict(zip(grid, vals))) for vals in itertools.product(*grid.values())]
-F = dict(fill=[4, 5], fev=[0, .8, .9])   # 厳選以外は1レース4点以上
+# (id, 最低レース割合, 候補, 目的)。目的 "roi": 回収率（年ごとのばらつきは割引）/ "hit": 的中率（回収率85%以上が条件）
+# 最低点数(fill)はタイプごとに変える: 当たりにくいタイプほど点数を多く、3連複は少なく。
 TYPES = [
-    ("gensen", 0.04, G(dict(kind="tri", cond=A), n=[1, 2, 3], pmin=[.05, .06, .08, .1], ev=[1.0, 1.05])),
-    ("sanpuku", 0.12, G(dict(kind="trio", cond=A), n=[2, 3], pmin=[.12, .15, .2], ev=[.9, .95, 1.0], fpmin=[0, .05], **F)),
-    ("balance", 0.15, G(dict(kind="tri", cond=A), n=[3, 4], pmin=[.03, .04, .06, .08], ev=[.9, .95, 1.0], fpmin=[.01, .02, .03], **F)),
-    ("chuana", 0.08, G(dict(kind="tri", by="ev", omin=10, cond=A), omax=[30, 50], n=[2, 3], ev=[.95, 1.0, 1.05], pmin=[0, .02], **F)),
-    ("ana", 0.10, G(dict(kind="tri", by="ev", omin=30, omax=100, cond=A), n=[2, 3], ev=[1.0, 1.1, 1.2], pmin=[.005, .01, .015], fpmin=[0, .005, .01], **F)),
-    ("oana", 0.05, G(dict(kind="tri", by="ev", omin=100, cond=A), n=[2, 3], ev=[1.0, 1.1, 1.2], pmin=[.002, .004], fpmin=[0, .002], **F)),
+    ("gensen", 0.04, G(dict(kind="tri", cond=A), n=[1], pmin=[.05], ev=[1.0]), "roi"),
+    ("kaishu", 0.04, G(dict(kind="tri", cond=A, min_pts=2), n=[2, 3, 4], pmin=[.02, .03, .04, .05], ev=[1.0, 1.05])
+                     + G(dict(kind="trio", cond=A, min_pts=2), n=[2, 3], pmin=[.1, .15, .2], ev=[1.0, 1.05]), "roi"),
+    ("tekichu", 0.15, [dict(kind="tri", n=n, ev=e, min_pts=mp, cond=("pmax", lo, 1.01))
+                       for n in (6, 8, 10) for e in (.7, .75, .8) for lo in (.5, .6, .7) for mp in (4, 6)], "hit"),
+    ("sanpuku", 0.12, G(dict(kind="trio", cond=A, n=2, fpmin=.05), pmin=[.12, .15, .2], ev=[.9, .95, 1.0], fill=[2, 3], fev=[.8, .9]), "roi"),
+    ("balance", 0.15, G(dict(kind="tri", cond=A, n=3), pmin=[.04, .06, .08], ev=[.9, .95, 1.0], fpmin=[.02, .03], fill=[3, 4], fev=[.8, .9]), "roi"),
+    ("chuana", 0.08, G(dict(kind="tri", by="ev", omin=10, cond=A, pmin=0), omax=[30, 50], n=[2, 3], ev=[1.0, 1.05], fill=[5, 6], fev=[.9, .95]), "roi"),
+    ("oana", 0.05, G(dict(kind="tri", by="ev", omin=100, cond=A, n=3, pmin=.004), ev=[1.1, 1.2], fpmin=[.002, .003], fill=[8, 10], fev=[.9, 1.0]), "roi"),
 ]
 def ev(which, key, st):
     pr, TT, od = SETS[which][key]
     return S.evaluate(pr, TT, st, odds=od)
 out = {}
+ONLY = set(os.environ.get("BOAT_ONLY", "").split(",")) - {""}
+_prev = os.path.join(SCRATCH, "tune2.pkl")
+if ONLY and os.path.exists(_prev):
+    out = pickle.load(open(_prev, "rb"))["chosen"]
 for which in ("raw",):
     print("=====", which)
-    for sid, share, cands in TYPES:
+    for sid, share, cands, goal in TYPES:
+        if ONLY and sid not in ONLY:
+            continue
         best = None
         for c in cands:
             r, cost, ret = ev(which, "sel", c)
             if r["races"] / sel.sum() < share:
                 continue
-            # 年ごとのばらつきが大きい設定は割り引く（たまたま当たった年に引っ張られないように）
             ys = [ret[years == y].sum() / max(cost[years == y].sum(), 1) for y in sorted(set(years))]
-            r["score"] = r["roi"] - 0.5 * float(np.std(ys))
+            if goal == "hit":
+                print(f"   cand hit={r['hit_rate']:.3f} roi={r['roi']:.3f} share={r['races'] / sel.sum():.2f} pts={r['bets'] / max(r['races'], 1):.1f}  " + " ".join(f"{k}={x}" for k, x in c.items()), flush=True)
+                if r["roi"] < 0.80:
+                    continue
+                r["score"] = r["hit_rate"]
+            else:
+                r["score"] = r["roi"] - 0.5 * float(np.std(ys))
             if best is None or r["score"] > best[1]["score"]:
                 best = (c, r, cost, ret)
         c, r, cost, ret = best

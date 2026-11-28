@@ -46,41 +46,91 @@ def calibrate(P, tail):
 
 # ---------------- 理由コメント ----------------
 
-def race_comment(stadium, boats, win, sl_win1):
-    """レース全体の見立て。boats: 6艇の dict（name, cls, nat, motor, lw, st, ser）"""
-    order = np.argsort(-win)
-    f, r = int(order[0]), int(order[1])
+def _boat_note(k, b, boats):
+    """1艇ぶんの短評（強み・弱みを数字つきで）"""
+    good, bad = [], []
+    lw_ref = [0.55, 0.14, 0.12, 0.105, 0.06, 0.02][k]
+    if b["lw"] >= lw_ref * 1.25 and b["lw"] >= 0.05:
+        good.append(f"{k + 1}コース1着率{b['lw'] * 100:.0f}%（全国平均{lw_ref * 100:.0f}%）")
+    elif b["lw"] and b["lw"] <= lw_ref * 0.7:
+        bad.append(f"{k + 1}コース1着率{b['lw'] * 100:.0f}%と平均（{lw_ref * 100:.0f}%）以下")
+    nats = sorted((x["nat"] for x in boats), reverse=True)
+    if b["nat"] > 0 and b["nat"] >= nats[0] - 1e-9:
+        good.append(f"全国勝率{b['nat']:.2f}はメンバー1位")
+    elif b["nat"] > 0 and b["nat"] <= nats[-1] + 1e-9:
+        bad.append(f"全国勝率{b['nat']:.2f}はメンバー最下位")
+    sts = sorted(x["st"] for x in boats if x["st"])
+    if b["st"] and sts:
+        if b["st"] <= sts[0] + 1e-9:
+            good.append(f"平均ST{b['st']:.2f}は最速")
+        elif b["st"] >= sts[-1] - 1e-9 and len(sts) >= 4:
+            bad.append(f"平均ST{b['st']:.2f}は最も遅い")
+    if b["motor"] >= 40:
+        good.append(f"モーター2連率{b['motor']:.0f}%と上位級")
+    elif 0 < b["motor"] <= 26:
+        bad.append(f"モーター2連率{b['motor']:.0f}%と低調")
+    if b["ser"]:
+        if b["ser"] <= 2.5:
+            good.append(f"今節は平均{b['ser']:.1f}着と好調")
+        elif b["ser"] >= 4.5:
+            bad.append(f"今節は平均{b['ser']:.1f}着と不振")
+    return good, bad
+
+
+def race_comment(stadium, boats, win, sl_win1, top=None):
+    """レースの見立て。戻り値: (一行要約, [(見出し, 本文), ...])"""
+    order = [int(x) for x in np.argsort(-win)]
+    f, r2, r3 = order[0], order[1], order[2]
     b = boats[f]
     pm = float(win[f])
-    why = []
-    if b["lw"] >= (0.6 if f == 0 else 0.2 if f < 3 else 0.12):
-        why.append(f"{f + 1}コース1着率{b['lw'] * 100:.0f}%")
-    if b["nat"] >= max(x["nat"] for x in boats) - 1e-9 and b["nat"] > 0:
-        why.append(f"全国勝率{b['nat']:.2f}はメンバー最上位")
-    sts = [x["st"] for x in boats if x["st"]]
-    if b["st"] and sts and b["st"] <= min(sts) + 1e-9:
-        why.append(f"平均ST{b['st']:.2f}はメンバー最速")
-    if b["motor"] >= 40:
-        why.append(f"モーター2連率{b['motor']:.0f}%と好機")
-    if b["ser"] and b["ser"] <= 2.5:
-        why.append(f"今節平均{b['ser']:.1f}着と好調")
-    if f == 0 and sl_win1 >= 0.58:
-        why.append(f"{stadium}は1コース1着率{sl_win1 * 100:.0f}%のイン有利水面")
-    s = f"{f + 1}号艇{b['name']}（{b['cls']}）が本命で1着確率{pm * 100:.0f}%。"
-    if why:
-        s += "・".join(why[:3]) + "が根拠。"
-    s += f"相手筆頭は{r + 1}号艇{boats[r]['name']}（{float(win[r]) * 100:.0f}%）。"
+    name = lambda k: f"{k + 1}号艇{boats[k]['name']}（{boats[k]['cls']}）"
+    good, bad = _boat_note(f, b, boats)
+    s1 = f"{name(f)}。1着確率{pm * 100:.0f}%、3着以内{b['top3'] * 100:.0f}%。"
+    s1 += ("根拠は" + "、".join(good[:4]) + "。") if good else "突出した材料はないが、枠と総合力で最上位の評価。"
+    if bad:
+        s1 += "不安材料は" + "、".join(bad[:2]) + "。"
+    parts = [("本命", s1)]
+    s2 = ""
+    for k in (r2, r3):
+        g, w = _boat_note(k, boats[k], boats)
+        s2 += f"{name(k)}は1着{float(win[k]) * 100:.0f}%・3着以内{boats[k]['top3'] * 100:.0f}%"
+        s2 += ("。" + "、".join(g[:2]) if g else "") + ("。ただし" + "、".join(w[:1]) if w else "") + "。"
+    parts.append(("相手", s2))
+    if top:
+        t3 = sum(t["p"] for t in top[:3])
+        s3 = f"最も出やすい並びは{top[0]['c']}（{top[0]['p'] * 100:.1f}%）、次いで{top[1]['c']}（{top[1]['p'] * 100:.1f}%）、{top[2]['c']}（{top[2]['p'] * 100:.1f}%）。この3通りで計{t3 * 100:.0f}%。"
+        heads = {}
+        for t in top[:10]:
+            heads[t["c"][0]] = heads.get(t["c"][0], 0) + 1
+        if len(heads) == 1:
+            s3 += f"上位10通りがすべて{top[0]['c'][0]}号艇の頭で、1着は固定して相手を選ぶレース。"
+        else:
+            s3 += "上位10通りの頭は" + "・".join(f"{h}号艇{n}通り" for h, n in sorted(heads.items(), key=lambda x: -x[1])) + "に分かれる。"
+        parts.append(("展開", s3))
+    warn = []
     if f != 0:
-        s += f"1号艇{boats[0]['name']}は{float(win[0]) * 100:.0f}%どまりでインに不安。"
+        g0, w0 = _boat_note(0, boats[0], boats)
+        warn.append(f"1号艇{boats[0]['name']}の1着確率は{float(win[0]) * 100:.0f}%どまり" + ("（" + "、".join(w0[:2]) + "）" if w0 else "") + "で、インが信頼できない")
+    for k in range(3, 6):
+        if k != f and float(win[k]) >= 0.12:
+            warn.append(f"外の{name(k)}に1着確率{float(win[k]) * 100:.0f}%があり、まくり・まくり差しに注意")
+    if sl_win1 >= 0.6:
+        warn.append(f"{stadium}は1コース1着率{sl_win1 * 100:.0f}%とインが強い水面")
+    elif sl_win1 <= 0.48:
+        warn.append(f"{stadium}は1コース1着率{sl_win1 * 100:.0f}%とインが弱く、外が届きやすい水面")
+    if warn:
+        parts.append(("注意点", "。".join(warn) + "。"))
     if pm >= 0.70:
-        s += "堅い決着が濃厚。"
+        v, short = "堅い決着が濃厚。点数を絞って本命から。", "堅い"
     elif pm >= 0.55:
-        s += "本命サイド優勢。"
+        v, short = "本命サイド優勢。相手を2〜3艇に広げたい。", "本命優勢"
     elif pm >= 0.42:
-        s += "本命やや優勢も紛れあり。"
+        v, short = "本命やや優勢だが紛れあり。高配当も視野に。", "やや混戦"
     else:
-        s += "混戦で波乱含み。"
-    return s
+        v, short = "混戦で波乱含み。見送りか、手広く構えるレース。", "混戦"
+    parts.append(("結論", v))
+    summary = f"本命{f + 1}号艇{b['name']} {pm * 100:.0f}%・相手{r2 + 1}号艇・{short}"
+    return summary, parts
 
 
 def zone_text(st):
@@ -94,23 +144,67 @@ def zone_text(st):
     if st.get("pmin"):
         parts.append(f"AI確率{st['pmin'] * 100:g}%以上")
     if "ev" in st:
-        parts.append(f"期待値{st['ev']:g}以上")
+        parts.append(f"期待値{st['ev']:.2f}以上")
+    if st["cond"][1] > 0:
+        parts.append(f"本命艇の1着確率{st['cond'][1] * 100:g}%以上のレース")
     return "・".join(parts)
 
 
-def pick_comment(st, picks, odds_at=None):
+def pick_comment(st, picks, odds_at=None, near=None):
+    """買い目の理由。戻り値 dict(s=一行, d=詳しい説明)。near: 見送り時に最も基準に近かった買い目 (組, 確率, オッズ)"""
     zone = zone_text(st)
+    kind = "実オッズ" if st.get("live") else "推定オッズ"
+    aim = st.get("aim", "")
+    need = st.get("fill") or st.get("min_pts") or 1
     if not picks:
-        return f"{zone}の本線がない、または{st['fill']}点そろわないため見送り。" if st.get("fill") else f"{zone}の買い目がなく見送り。"
+        no_core = near is None or ("ev" in st and near[1] * near[2] < st["ev"])
+        if st.get("fill") and not no_core:
+            why = f"本線はあるが、押さえを含めて{need}点そろわない"
+        elif need > 1 and not st.get("fill") and not no_core:
+            why = f"基準を満たす買い目が{need}点そろわない"
+        else:
+            why = "基準を満たす買い目がない"
+        s = f"見送り：{why}（基準：{zone}）"
+        d = (aim + "。" if aim else "") + f"このタイプの基準は「{zone}」" + (f"で、1レース{need}点以上そろえて買う" if need > 1 else "") + "。"
+        if near:
+            d += f"このレースで最も基準に近い買い目は{near[0]}（AI確率{near[1] * 100:.1f}%・{kind}{near[2]:.1f}倍・期待値{near[1] * near[2]:.2f}）。{why}ため見送り。"
+        else:
+            d += "条件に合う買い目がなく見送り。"
+        d += "無理に買うと長期の回収率が下がるため、買わないのもこのタイプの予想のうち。"
+        return dict(s=s + "。", d=d)
     core = [x for x in picks if x.get("m", 1)] or picks
+    sub = [x for x in picks if not x.get("m", 1)]
+    one = lambda x: f"{x['c']}（確率{x['p'] * 100:.1f}%・{x['o']:.1f}倍・期待値{x['p'] * x['o']:.2f}）"
+    tot = sum(x["p"] for x in picks)
+    exp = sum(x["p"] * x["o"] for x in picks) / len(picks)
+    lo, hi = min(x["o"] for x in picks), max(x["o"] for x in picks)
     t = core[0]
-    kind = "実オッズ" if st.get("live") else "推定"
-    s = f"本線は{zone}。{t['c']}はAI確率{t['p'] * 100:.1f}%・{kind}{t['o']:.1f}倍で期待値{t['p'] * t['o']:.2f}"
-    if len(picks) > len(core):
-        s += f"。押さえ{len(picks) - len(core)}点は同じ狙いの範囲から" + ("期待値" if st.get("by") == "ev" else "確率") + "の高い順"
-    if st.get("live") and odds_at:
-        s += "（確定オッズでの検証）" if odds_at == "確定" else f"（{odds_at}時点のオッズ。締切までに変動します）"
-    return s + "。"
+    s = f"本線{t['c']}は確率{t['p'] * 100:.1f}%・{t['o']:.1f}倍（期待値{t['p'] * t['o']:.2f}）。計{len(picks)}点で的中見込み{tot * 100:.0f}%。"
+    d = (aim + "。" if aim else "") + f"本線の基準は「{zone}」。"
+    d += "本線は" + "、".join(one(x) for x in core[:5]) + (f"、ほか{len(core) - 5}点" if len(core) > 5 else "") + "。"
+    if sub:
+        d += f"押さえは同じ狙いの範囲から" + ("期待値" if st.get("by") == "ev" else "確率") + "の高い順に" + "、".join(one(x) for x in sub) + "。"
+    d += f"合計{len(picks)}点で、どれかが当たる確率は約{tot * 100:.0f}%。当たれば100円あたり{lo * 100:,.0f}〜{hi * 100:,.0f}円の払戻（{kind}）。"
+    if st.get("live"):
+        d += "期待値はAI確率×実オッズの計算上の値で、オッズが高い買い目ほど実際より大きく出やすい（検証での回収率は8〜9割）。"
+        if odds_at:
+            d += "確定オッズで再現した買い目。" if odds_at == "確定" else f"オッズは{odds_at}時点のもので、締切までに下がることが多い点に注意。"
+    else:
+        d += f"均等に買った場合の期待回収率は約{exp * 100:.0f}%。オッズは過去の払戻から推定した値なので、購入前に実際のオッズを確認してください。"
+    return dict(s=s, d=d)
+
+
+def near_miss(pr, odds, st):
+    """各レースで「基準に最も近い買い目」の index と期待値（見送り理由の説明用）"""
+    kind = st["kind"]
+    P, O = pr[kind], odds[kind]
+    ok = (P >= st.get("pmin", 0)) & (P > 0)
+    if "omin" in st:
+        ok &= O >= st["omin"]
+    if "omax" in st:
+        ok &= O < st["omax"]
+    ev = np.where(ok, P * O, -1.0)
+    return ev.argmax(1), ev.max(1)
 
 
 # ---------------- 予想JSON ----------------
@@ -142,6 +236,7 @@ def day_json(D, T, P, strategies, model_tag, odds):
     static = [st for st in strategies if not st.get("live")]
     masks = {st["id"]: S.tickets(pr, st, met, odds) for st in static}
     cores = {st["id"]: S.tickets(pr, core_of(st), met, odds) for st in static}
+    nears = {st["id"]: near_miss(pr, odds, st) for st in static}
     win = pr["win"]
     top2 = np.zeros_like(win)
     top3 = np.zeros_like(win)
@@ -159,16 +254,20 @@ def day_json(D, T, P, strategies, model_tag, odds):
                       top2=round(float(top2[i, k]), 4), top3=round(float(top3[i, k]), 4),
                       nat=f(nat[i, k]), motor=f(mot[i, k], 1), lw=f(lw[i, k], 3), st=f(stt[i, k]), ser=f(ser[i, k], 1))
                  for k in range(6)]
+        top = [dict(c=S.combo_str("tri", S.TRI[j]), p=round(float(P[i, j]), 4), o=round(float(odds["tri"][i, j]), 1)) for j in order]
+        summary, comment = race_comment(STADIUMS[int(t.stadium)], boats, win[i], float(slw[i, 0]), top)
         race = dict(rno=int(t.rno), rname=t.rname, deadline=t.deadline, conf=conf_rank(win[i].max()),
-                    fav=int(win[i].argmax()) + 1, boats=boats,
-                    comment=race_comment(STADIUMS[int(t.stadium)], boats, win[i], float(slw[i, 0])),
-                    top=[dict(c=S.combo_str("tri", S.TRI[j]), p=round(float(P[i, j]), 4), o=round(float(odds["tri"][i, j]), 1))
-                         for j in order],
-                    picks={}, why={})
+                    fav=int(win[i].argmax()) + 1, boats=boats, summary=summary, comment=comment, top=top, picks={}, why={})
         for st in strategies:
             sid = st["id"]
-            race["picks"][sid] = [] if st.get("live") else _picks(pr, odds, st, masks[sid][i], i, cores[sid][i])
-            race["why"][sid] = "発売開始後、実際のオッズを取得してから買い目を出します。" if st.get("live") else pick_comment(st, race["picks"][sid])
+            if st.get("live"):
+                race["picks"][sid] = []
+                race["why"][sid] = dict(s="オッズ取得待ち。", d=(st.get("aim", "") + "。" if st.get("aim") else "") + "締切の約1時間半前から実際のオッズを取得し、基準（" + zone_text(st) + "）に合う買い目を出します。")
+                continue
+            race["picks"][sid] = _picks(pr, odds, st, masks[sid][i], i, cores[sid][i])
+            j = int(nears[sid][0][i])
+            near = (S.combo_str(st["kind"], S.COMBOS[st["kind"]][j]), float(pr[st["kind"]][i, j]), float(odds[st["kind"]][i, j])) if nears[sid][1][i] > 0 else None
+            race["why"][sid] = pick_comment(st, race["picks"][sid], near=near)
         s = stad.setdefault(int(t.stadium), dict(code=int(t.stadium), name=STADIUMS[int(t.stadium)], title=t.title,
                                                  day=t.day, races=[]))
         s["races"].append(race)
@@ -192,7 +291,9 @@ def set_live_picks(race, st, p120, odds120, odds_at, blend=None):
     mask = S.tickets(pr, st, met, od)
     race["picks"][st["id"]] = _picks(pr, od, st, mask[0], 0, S.tickets(pr, core_of(st), met, od)[0])
     race["odds_at"] = odds_at
-    race["why"][st["id"]] = pick_comment(st, race["picks"][st["id"]], odds_at)
+    j, e = near_miss(pr, od, st)
+    near = (S.combo_str("tri", S.TRI[int(j[0])]), float(P[0, int(j[0])]), float(O[0, int(j[0])])) if e[0] > 0 else None
+    race["why"][st["id"]] = pick_comment(st, race["picks"][st["id"]], odds_at, near)
 
 
 # ---------------- 採点 ----------------
