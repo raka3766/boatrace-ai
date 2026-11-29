@@ -59,9 +59,11 @@ for st in cfg["strategies"]:
         continue
     share, goal, cands = CANDS[sid]
     cur = None
-    if not st.get("live"):
-        base = {k: x for k, x in st.items() if k in ("kind", "n", "pmin", "ev", "by", "omin", "omax", "fill", "fev", "fpmin", "min_pts")}
-        base["cond"] = tuple(st["cond"])
+    am = st.get("am") if st.get("live") else st       # すでに直前モデルに切り替え済みのタイプは、残してある朝モデルの設定と比べる
+    if am:
+        base = {k: x for k, x in am.items() if k in ("n", "pmin", "ev", "by", "omin", "omax", "fill", "fev", "fpmin", "min_pts")}
+        base["kind"] = st["kind"]
+        base["cond"] = tuple(am["cond"])
         r, c, g = run("morning", "sel", base)
         cur = (score(r, c, g, goal)[0], r, run("morning", "chk", base)[0])
     best = None
