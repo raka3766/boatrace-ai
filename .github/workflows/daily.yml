@@ -1,15 +1,16 @@
-name: hourly-update 
+name: hourly-update
 on:
   schedule:
     - cron: "7 * * * *"   # 毎時7分: 予想公開・実オッズ反映・結果の採点
   workflow_dispatch:
 permissions:
   contents: write
-concurrency: daily
+  actions: write
 jobs:
   run:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency: { group: update, cancel-in-progress: false }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,3 +25,21 @@ jobs:
           git diff --cached --quiet || git commit -m "data: $(TZ=Asia/Tokyo date +%F) $(TZ=Asia/Tokyo date +%H:%M) 更新"
           git pull --rebase -q origin main
           git push
+  # GitHubのスケジュール実行が起動しないため、次の時刻まで待機して自分で次回を起動する。
+  # 待機中のジョブは常に1つだけ（新しい実行が始まると古い待機は取り消される）。
+  chain:
+    needs: run
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    concurrency: { group: chain, cancel-in-progress: true }
+    steps:
+      - name: 次の毎時7分まで待機して次回を起動
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(date +%s)
+          next=$(( (now / 3600 + 1) * 3600 + 420 ))
+          [ $(( next - now )) -gt 3900 ] && next=$(( next - 3600 ))
+          sleep $(( next - now ))
+          gh workflow run daily.yml --repo "$GITHUB_REPOSITORY" --ref main
