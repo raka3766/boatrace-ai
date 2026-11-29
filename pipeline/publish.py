@@ -186,7 +186,7 @@ def pick_comment(st, picks, odds_at=None, near=None):
         d += f"押さえは同じ狙いの範囲から" + ("期待値" if st.get("by") == "ev" else "確率") + "の高い順に" + "、".join(one(x) for x in sub) + "。"
     d += f"合計{len(picks)}点で、どれかが当たる確率は約{tot * 100:.0f}%。当たれば100円あたり{lo * 100:,.0f}〜{hi * 100:,.0f}円の払戻（{kind}）。"
     if st.get("live"):
-        d += "期待値はAI確率×実オッズの計算上の値で、オッズが高い買い目ほど実際より大きく出やすい（検証での回収率は8〜9割）。"
+        d += "確率は直前モデル（朝モデルの評価と実オッズを合わせたもの）の値。期待値が1.0未満でも、全体の中では回収率の高い側の買い目です（検証での回収率は8〜9割）。"
         if odds_at:
             d += "確定オッズで再現した買い目。" if odds_at == "確定" else f"オッズは{odds_at}時点のもので、締切までに下がることが多い点に注意。"
     else:
@@ -233,7 +233,10 @@ def day_json(D, T, P, strategies, model_tag, odds):
     """1日分の予想JSON。D:(6R行) T:(R行) P:(R,120) odds:{券種:(R,n)} 推定オッズ"""
     pr = S.all_probs(P)
     met = S.race_metrics(pr)
-    static = [st for st in strategies if not st.get("live")]
+    # 直前モデルのタイプ（live）は、オッズが出るまで「朝モデルの設定(am)」で暫定の買い目を出す
+    AM = {st["id"]: (st if not st.get("live") else (dict(st["am"], id=st["id"], kind=st["kind"], aim=st.get("aim", "")) if st.get("am") else None))
+          for st in strategies}
+    static = [x for x in AM.values() if x is not None]
     masks = {st["id"]: S.tickets(pr, st, met, odds) for st in static}
     cores = {st["id"]: S.tickets(pr, core_of(st), met, odds) for st in static}
     nears = {st["id"]: near_miss(pr, odds, st) for st in static}
@@ -260,14 +263,19 @@ def day_json(D, T, P, strategies, model_tag, odds):
                     fav=int(win[i].argmax()) + 1, boats=boats, summary=summary, comment=comment, top=top, picks={}, why={})
         for st in strategies:
             sid = st["id"]
-            if st.get("live"):
+            am = AM[sid]
+            if am is None:
                 race["picks"][sid] = []
-                race["why"][sid] = dict(s="オッズ取得待ち。", d=(st.get("aim", "") + "。" if st.get("aim") else "") + "締切の約1時間半前から実際のオッズを取得し、基準（" + zone_text(st) + "）に合う買い目を出します。")
+                race["why"][sid] = dict(s="オッズ取得待ち。", d=(st.get("aim", "") + "。" if st.get("aim") else "") + "締切の約1時間前から実際のオッズを取得し、直前モデルで基準（" + zone_text(st) + "）に合う買い目を出します。")
                 continue
-            race["picks"][sid] = _picks(pr, odds, st, masks[sid][i], i, cores[sid][i])
+            race["picks"][sid] = _picks(pr, odds, am, masks[sid][i], i, cores[sid][i])
             j = int(nears[sid][0][i])
-            near = (S.combo_str(st["kind"], S.COMBOS[st["kind"]][j]), float(pr[st["kind"]][i, j]), float(odds[st["kind"]][i, j])) if nears[sid][1][i] > 0 else None
-            race["why"][sid] = pick_comment(st, race["picks"][sid], near=near)
+            near = (S.combo_str(am["kind"], S.COMBOS[am["kind"]][j]), float(pr[am["kind"]][i, j]), float(odds[am["kind"]][i, j])) if nears[sid][1][i] > 0 else None
+            race["why"][sid] = pick_comment(am, race["picks"][sid], near=near)
+            if st.get("live"):
+                race.setdefault("prov", []).append(sid)
+                race["why"][sid]["s"] = "【暫定】" + race["why"][sid]["s"]
+                race["why"][sid]["d"] += "これは朝モデルによる暫定の買い目です。締切の約1時間前に実際のオッズを取得し、直前モデルで選び直します。"
         s = stad.setdefault(int(t.stadium), dict(code=int(t.stadium), name=STADIUMS[int(t.stadium)], title=t.title,
                                                  day=t.day, races=[]))
         s["races"].append(race)
@@ -276,13 +284,9 @@ def day_json(D, T, P, strategies, model_tag, odds):
 
 
 def set_live_picks(race, st, p120, odds120, odds_at, blend=None):
-    """実オッズで「オッズ狙い」の買い目を更新する。
-    blend=(a,b) があれば、AI確率と市場オッズを統合した確率で期待値を計算する。"""
+    """実オッズと直前モデルの確率 p120 で、直前タイプの買い目を更新する（暫定の買い目を置き換える）。"""
     P = np.asarray(p120, dtype=float)[None, :]
     O = np.asarray(odds120, dtype=float)[None, :]
-    if blend:
-        import market
-        P = market.blend(P, O, blend[0], blend[1])
     pr = {"tri": P, "win": np.zeros((1, 6))}
     for j, c in enumerate(S.TRI):
         pr["win"][0, c[0]] += P[0, j]
@@ -291,9 +295,37 @@ def set_live_picks(race, st, p120, odds120, odds_at, blend=None):
     mask = S.tickets(pr, st, met, od)
     race["picks"][st["id"]] = _picks(pr, od, st, mask[0], 0, S.tickets(pr, core_of(st), met, od)[0])
     race["odds_at"] = odds_at
+    if st["id"] in race.get("prov", []):
+        race["prov"].remove(st["id"])
     j, e = near_miss(pr, od, st)
     near = (S.combo_str("tri", S.TRI[int(j[0])]), float(P[0, int(j[0])]), float(O[0, int(j[0])])) if e[0] > 0 else None
     race["why"][st["id"]] = pick_comment(st, race["picks"][st["id"]], odds_at, near)
+
+
+def set_live_info(race, p120, odds120):
+    """直前モデルの各艇の確率と、オッズから逆算した市場の1着確率を出走表に書き込む"""
+    import livemodel, market
+    P = np.asarray(p120, dtype=float)[None, :]
+    w, _, t3 = livemodel.boat_probs(P)
+    mw = livemodel.boat_probs(market.implied(np.asarray(odds120, dtype=float)[None, :]))[0]
+    for k, b in enumerate(race["boats"]):
+        b["win_l"], b["top3_l"], b["mkt"] = round(float(w[0, k]), 4), round(float(t3[0, k]), 4), round(float(mw[0, k]), 4)
+    order = np.argsort(-P[0])[:10]
+    race["top_l"] = [dict(c=S.combo_str("tri", S.TRI[j]), p=round(float(P[0, j]), 4), o=round(float(odds120[j]), 1)) for j in order]
+    race["live"] = True
+
+
+def load_live(cfg):
+    """直前モデル（組み合わせ単位の補正モデル）。無ければ None"""
+    path = os.path.join(MODELS, "live.txt")
+    if not os.path.exists(path) or "live_ab" not in cfg:
+        return None
+    return lgb.Booster(model_file=path), tuple(cfg["live_ab"])
+
+
+def live_probs(lv, p0_120, odds120, stadium, rno):
+    import livemodel
+    return livemodel.predict(lv[0], np.asarray(p0_120, dtype=float)[None, :], np.asarray(odds120, dtype=float)[None, :], [stadium], [rno], lv[1])[0]
 
 
 # ---------------- 採点 ----------------

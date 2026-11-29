@@ -78,10 +78,10 @@
   const whyS = (race, sid) => { const w = (race.why || {})[sid]; return !w ? "" : typeof w === "string" ? w : w.s; };
   const whyD = (race, sid) => { const w = (race.why || {})[sid]; return !w ? "" : typeof w === "string" ? w : w.d; };
   function picksHTML(race, sid) {
-    const p = race.picks[sid];
-    if (!p || !p.length) return `<span class="nopick">見送り</span>`;
+    const p = race.picks[sid], prov = (race.prov || []).includes(sid) && !race.result;
+    if (!p || !p.length) return `<span class="nopick">${prov ? "暫定：見送り" : "見送り"}</span>`;
     const h = hitOf(race, sid);
-    return p.map((x, i) => (x.m === 0 && (i === 0 || p[i - 1].m !== 0) ? `<span class="lbl">押さえ</span>` : "") + ticket(x, h && h.combo === x.c)).join("");
+    return (prov ? `<span class="pending" title="朝モデルによる暫定の買い目。締切の約1時間前にオッズを取得し、直前モデルで選び直します">暫定</span>` : "") + p.map((x, i) => (x.m === 0 && (i === 0 || p[i - 1].m !== 0) ? `<span class="lbl">押さえ</span>` : "") + ticket(x, h && h.combo === x.c)).join("");
   }
   const bars = (race) => `<div class="bars" aria-label="1着確率">${race.boats.map((b) => `<span class="b${b.lane}" style="flex:${Math.max(b.win, 0.012)}" title="${b.lane}号艇 ${esc(b.name)} 1着確率 ${pct(b.win)}">${b.win >= 0.07 ? Math.round(b.win * 100) : ""}</span>`).join("")}</div>`;
 
@@ -198,7 +198,7 @@
     const stName = R.stadium === "all" ? "全場" : day.stadiums.find((x) => x.code === R.stadium)?.name || "";
     main.appendChild(el(`<div class="grid layout">${sidebar(R, day)}<div class="stack">
       <section class="card typehead">${avatar(R.type, 52)}<div><h2>${esc(s.name)} <span class="muted" style="font-size:13px;font-weight:500">${esc(s.who)}・${s.label}${s.min > 1 ? `・1レース${s.min}点以上` : "・1点勝負"}</span></h2>
-        <p class="why" style="max-width:64ch">${esc(s.aim || s.desc)}。${s.live ? "締切の約1時間半前から1時間ごとにオッズを取り直します。" : ""}</p></div>
+        <p class="why" style="max-width:64ch">${esc(s.aim || s.desc)}。${s.live ? "オッズ取得前は朝モデルによる暫定の買い目（「暫定」表示）です。" : ""}</p></div>
         <div class="kpis"><div><div class="k">直近30日 的中率</div><div class="v num">${r30.races ? pct(r30.hit_rate, 1) : "-"}</div></div>
         <div><div class="k">直近30日 回収率</div><div class="v num${r30.roi >= 1 ? " good" : ""}">${r30.bets ? pct(r30.roi, 1) : "-"}</div></div>
         <div><div class="k">長期検証 回収率</div><div class="v num">${lg ? pct(lg.roi, 1) : "-"}</div></div></div></section>
@@ -246,17 +246,19 @@
     const st = day.stadiums.find((x) => x.code === R.jcd), race = st && st.races.find((r) => r.rno === R.rno);
     if (!race) { main.appendChild(el(`<p class="empty">レースが見つかりません。<a class="btn ghost" href="${H.yoso(R.date)}">予想一覧へ</a></p>`)); return; }
     const res = race.result, listHref = S.from === "yoso" ? H.yoso(R.date, "all", S.type) : H.races(R.date, st.code);
-    const order = race.boats.map((b) => b.lane).sort((a, b) => race.boats[b - 1].win - race.boats[a - 1].win);
+    const pw = (b) => (race.live ? b.win_l ?? b.win : b.win);
+    const order = race.boats.map((b) => b.lane).sort((a, b) => pw(race.boats[b - 1]) - pw(race.boats[a - 1]));
+    const topList = race.live && race.top_l ? race.top_l : race.top;
     const mark = (l) => ["◎", "○", "▲", "△"][order.indexOf(l)] || "";
     const rows = race.boats.map((b) => `<tr><td><span class="mark">${mark(b.lane)}</span>${ln(b.lane)} <b>${esc(b.name)}</b> <span class="muted">${b.cls}</span></td>
-      <td class="num">${pct(b.win)}</td><td class="num">${pct(b.top2)}</td><td class="num">${pct(b.top3)}</td><td class="num">${b.nat.toFixed(2)}</td><td class="num">${b.lw ? pct(b.lw) : "-"}</td>
+      <td class="num">${pct(b.win)}</td>${race.live ? `<td class="num"><b>${pct(b.win_l ?? b.win)}</b></td><td class="num">${b.mkt != null ? pct(b.mkt) : "-"}</td>` : ""}<td class="num">${pct(b.top2)}</td><td class="num">${pct(b.top3)}</td><td class="num">${b.nat.toFixed(2)}</td><td class="num">${b.lw ? pct(b.lw) : "-"}</td>
       <td class="num">${b.st ? b.st.toFixed(2) : "-"}</td><td class="num">${b.motor.toFixed(0)}%</td><td class="num">${b.ser ? b.ser.toFixed(1) : "-"}</td>${res ? `<td class="num"><b>${b.place || "-"}</b></td>` : ""}</tr>`).join("");
     const cm = race.comment, cmHTML = Array.isArray(cm) ? `<dl class="comment">${cm.map(([t, s]) => `<dt>${esc(t)}</dt><dd>${esc(s)}</dd>`).join("")}</dl>` : `<p style="margin:0;max-width:70ch">${esc(cm || "")}</p>`;
-    const top = race.top.map((t, i) => `<tr${res && res.tri === t.c ? ` style="background:var(--hit-soft)"` : ""}><td class="num">${i + 1}</td><td class="l"><span class="tk">${combo(t.c)}</span></td><td class="num">${pct(t.p, 1)}</td><td class="num">${t.o ? oddsTxt(t.o) : "-"}</td><td class="num">${t.o ? (t.p * t.o).toFixed(2) : "-"}</td></tr>`).join("");
+    const top = topList.map((t, i) => `<tr${res && res.tri === t.c ? ` style="background:var(--hit-soft)"` : ""}><td class="num">${i + 1}</td><td class="l"><span class="tk">${combo(t.c)}</span></td><td class="num">${pct(t.p, 1)}</td><td class="num">${t.o ? oddsTxt(t.o) : "-"}</td><td class="num">${t.o ? (t.p * t.o).toFixed(2) : "-"}</td></tr>`).join("");
     const tips = S.stats.strategies.slice().sort((a, b) => ((race.picks[b.id] || []).length > 0) - ((race.picks[a.id] || []).length > 0)).map((s) => {
       const p = race.picks[s.id] || [], h = hitOf(race, s.id);
       const state = !p.length ? `<span class="muted">見送り</span>` : res ? (h ? `<span class="tag">的中 払戻${yen(h.pay)}円</span>` : `<span class="muted">不的中</span>`) : `<b class="num">${p.length}</b>点`;
-      const tb = p.length ? `<div class="tblwrap"><table><thead><tr><th class="l">買い目</th><th class="l">区分</th><th>AI確率</th><th>${s.live ? "オッズ" : "推定オッズ"}</th><th>期待値</th></tr></thead><tbody>${p.map((x) => `<tr><td class="l">${ticket(x, h && h.combo === x.c, false)}</td><td class="l"><span class="kind${x.m === 0 ? "" : " core"}">${x.m === 0 ? "押さえ" : "本線"}</span></td><td class="num">${pct(x.p, 1)}</td><td class="num">${oddsTxt(x.o)}</td><td class="num">${(x.p * x.o).toFixed(2)}</td></tr>`).join("")}</tbody></table></div>` : "";
+      const tb = p.length ? `<div class="tblwrap"><table><thead><tr><th class="l">買い目</th><th class="l">区分</th><th>AI確率</th><th>${s.live && !(race.prov || []).includes(s.id) ? "実オッズ" : "推定オッズ"}</th><th>期待値</th></tr></thead><tbody>${p.map((x) => `<tr><td class="l">${ticket(x, h && h.combo === x.c, false)}</td><td class="l"><span class="kind${x.m === 0 ? "" : " core"}">${x.m === 0 ? "押さえ" : "本線"}</span></td><td class="num">${pct(x.p, 1)}</td><td class="num">${oddsTxt(x.o)}</td><td class="num">${(x.p * x.o).toFixed(2)}</td></tr>`).join("")}</tbody></table></div>` : "";
       return `<section class="card tip${s.id === S.type ? " cur" : ""}${h ? " hit" : ""}"><div class="tiphead">${avatar(s.id, 36)}<div><b>${esc(s.who)}</b><br><span class="muted" style="font-size:12px">${esc(s.name)}・${s.label}</span></div><div class="r">${state}</div></div>${tb}<p>${esc(whyD(race, s.id))}</p></section>`;
     }).join("");
     const idx = st.races.indexOf(race), prev = st.races[idx - 1], next = st.races[idx + 1];
@@ -264,18 +266,18 @@
       <div class="crumbs"><a class="back" id="back" href="${listHref}">← 一覧に戻る</a>
         ${prev ? `<a class="chip" href="${H.race(R.date, st.code, prev.rno)}">‹ ${prev.rno}R</a>` : ""}${next ? `<a class="chip" href="${H.race(R.date, st.code, next.rno)}">${next.rno}R ›</a>` : ""}
         <span class="muted" style="margin-left:auto">${esc(st.title || "")} ${esc(st.day || "")}</span></div>
-      <div class="pagehead"><h2>${esc(st.name)} <span class="num">${race.rno}R</span> ${esc(race.rname)}</h2><span>${dlabel(R.date, true)} 締切 <b class="num">${race.deadline}</b></span>${status(R.date, race)}<span class="conf ${race.conf}" title="AI信頼度">信頼度 ${race.conf}</span></div>
+      <div class="pagehead"><h2>${esc(st.name)} <span class="num">${race.rno}R</span> ${esc(race.rname)}</h2><span>${dlabel(R.date, true)} 締切 <b class="num">${race.deadline}</b></span>${status(R.date, race)}<span class="conf ${race.conf}" title="AI信頼度">信頼度 ${race.conf}</span><span class="st ${race.live ? "open" : "done"}">${race.live ? "直前モデル反映済み" : "朝モデル"}</span></div>
       <div class="grid racegrid"><div class="stack">
-        <section class="card"><h2>出走表とAIの評価</h2><p class="sub">◎○▲△は1着確率の高い順。枠別1着率＝その選手がこの枠で走ったときの1着率。平均ST＝スタートタイミング（小さいほど速い）。</p>
-          <div class="tblwrap"><table><thead><tr><th class="l">選手</th><th>1着</th><th>2連対</th><th>3連対</th><th>全国勝率</th><th>枠別1着率</th><th>平均ST</th><th>モーター2連率</th><th>今節平均着</th>${res ? "<th>着順</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>
+        <section class="card"><h2>出走表とAIの評価</h2><p class="sub">◎○▲△は1着確率の高い順。枠別1着率＝その選手がこの枠で走ったときの1着率。平均ST＝スタートタイミング（小さいほど速い）。${race.live ? `直前AI＝朝モデルの評価と ${esc(race.odds_at || "")} 時点の実オッズを合わせた直前モデル。市場＝オッズから逆算した確率。` : "締切の約1時間前に実オッズを取得すると、直前モデルの確率と市場の確率も表示します。"}</p>
+          <div class="tblwrap"><table><thead><tr><th class="l">選手</th><th>${race.live ? "朝AI 1着" : "1着"}</th>${race.live ? `<th title="朝モデルの評価と実オッズを合わせた直前モデルの1着確率">直前AI 1着</th><th title="3連単オッズから逆算した、市場が見ている1着確率">市場 1着</th>` : ""}<th>2連対</th><th>3連対</th><th>全国勝率</th><th>枠別1着率</th><th>平均ST</th><th>モーター2連率</th><th>今節平均着</th>${res ? "<th>着順</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>
           <div style="margin-top:12px">${bars(race)}</div></section>
         <section class="card"><h2>AIの見立て</h2><p class="sub">過去の成績から計算した確率にもとづく自動コメントです。</p>${cmHTML}</section>
       </div><div class="stack">
         ${res ? `<section class="card"><h2>結果</h2><div class="resultbox"><span class="tk won" style="font-size:16px">${combo(res.tri)}</span><span class="pay num">${yen(res.tri_pay)}円</span><span class="muted">3連単</span></div></section>` : ""}
-        <section class="card"><h2>3連単 確率上位10</h2><p class="sub">推定オッズは過去の払戻から推定した値。期待値＝確率×オッズ（1.0で損益トントン）。</p>
-          <div class="tblwrap"><table><thead><tr><th>順</th><th class="l">組</th><th>AI確率</th><th>推定オッズ</th><th>期待値</th></tr></thead><tbody>${top}</tbody></table></div></section>
+        <section class="card"><h2>3連単 確率上位10</h2><p class="sub">${race.live && race.top_l ? `直前モデルの確率と ${esc(race.odds_at || "")} 時点の実オッズ。` : "推定オッズは過去の払戻から推定した値。"}期待値＝確率×オッズ（1.0で損益トントン）。</p>
+          <div class="tblwrap"><table><thead><tr><th>順</th><th class="l">組</th><th>${race.live && race.top_l ? "直前AI確率" : "AI確率"}</th><th>${race.live && race.top_l ? "実オッズ" : "推定オッズ"}</th><th>期待値</th></tr></thead><tbody>${top}</tbody></table></div></section>
       </div></div>
-      <div class="pagehead" style="margin-top:22px"><h2 style="font-size:17px">予想師ごとの買い目と理由</h2><span class="muted">${race.odds_at ? (race.odds_at === "確定" ? "オッズ狙いは確定オッズで再現した買い目" : `オッズ狙いは ${esc(race.odds_at)} 時点のオッズ`) : ""}</span></div>
+      <div class="pagehead" style="margin-top:22px"><h2 style="font-size:17px">予想師ごとの買い目と理由</h2><span class="muted">${race.odds_at ? (race.odds_at === "確定" ? "直前モデルのタイプは確定オッズで再現した買い目" : `直前モデルのタイプは ${esc(race.odds_at)} 時点のオッズ`) : "直前モデルのタイプは、オッズ取得まで暫定の買い目"}</span></div>
       <div class="tips">${tips}</div></div>`));
     main.querySelector("#back").addEventListener("click", (e) => { if (S.prev && S.prev.name !== "race") { e.preventDefault(); S.clicked = null; history.back(); } });
   }
@@ -311,7 +313,7 @@
     const pAny = 1 - plan.reduce((a, x) => a * (1 - Math.min(0.99, x.bets.reduce((q, t) => q + t.p, 0))), 1);
     const settled = plan.filter((x) => x.r.result), spent = settled.reduce((a, x) => a + x.sum, 0);
     const back = settled.reduce((a, x) => { const h = hitOf(x.r, sid), t = h && x.bets.find((q) => q.c === h.combo); return a + (t ? (t.stake / 100) * h.pay : 0); }, 0);
-    const od = s.live ? "実オッズ" : "推定オッズ";
+    const od = s.live ? "オッズ" : "推定オッズ";
     const summary = !plan.length ? "" : `<section class="card"><h2>プランの概要</h2>
       <div class="kpis" style="margin:8px 0"><div><div class="k">購入額</div><div class="v num">${yen(total)}円</div></div><div><div class="k">レース / 点数</div><div class="v num">${plan.length}R / ${nb}点</div></div>
       <div><div class="k">1つ以上当たる確率</div><div class="v num">${pct(pAny)}</div></div><div><div class="k">期待回収率</div><div class="v num${exp / total >= 1 ? " good" : ""}">${pct(exp / total, 1)}</div></div></div>
@@ -377,8 +379,8 @@
       <section class="card"><h2>日別の回収率</h2><p class="sub">直近10日。赤は100%超え。1日単位では大きく上下します</p><div class="tblwrap"><table><thead><tr><th class="l">日付</th>${st.strategies.map((s) => `<th>${esc(s.name)}</th>`).join("")}</tr></thead><tbody>
         ${last.map((dt) => `<tr><td class="l"><a href="${H.yoso(S.index.dates.includes(dt) ? dt : S.index.latest)}" class="num" style="text-decoration:underline">${dlabel(dt)}</a></td>${st.strategies.map((s) => { const r = agg(s.id, dt, dt); return `<td class="num roi${r.roi >= 1 ? " up" : ""}">${r.bets ? pct(r.roi) : "-"}</td>`; }).join("")}</tr>`).join("")}</tbody></table></div></section>
       <div class="grid two">
-        ${lg ? `<section class="card"><h2>長期検証</h2><p class="sub">${lg.from} 〜 ${lg.to} より前（${yen(lg.n_races)}レース）。各時点で「それより前のデータだけ」で学習したモデルの予想を実際の結果と照合。買い目の設定はこの期間の成績で決めています。</p>${perfTable(lg.rows, `オッズ狙いは確定オッズを集めた ${lg.odds_from} 〜 ${lg.odds_to} のみ。`)}</section>` : ""}
-        <section class="card"><h2>ブラインド検証</h2><p class="sub">${bt.from} 〜 ${bt.to}（${yen(bt.n_races)}レース）。学習にも設定選びにも一切使っていない期間。期間が短いので、当たりの少ないタイプほど数字が上下します。</p>${perfTable(bt.rows, "オッズ狙いは確定オッズでの検証で、実際は締切前のオッズで買うため下振れすることがあります。")}</section></div>
+        ${lg ? `<section class="card"><h2>長期検証</h2><p class="sub">${lg.from} 〜 ${lg.to} より前（${yen(lg.n_races)}レース）。各時点で「それより前のデータだけ」で学習したモデルの予想を実際の結果と照合。買い目の設定はこの期間の成績で決めています。</p>${perfTable(lg.rows, `直前モデルを使うタイプ（${st.strategies.filter((s) => s.live).map((s) => esc(s.name)).join("・")}）は、確定オッズで検証できた ${lg.odds_from} 〜 ${lg.odds_to} のみ。`)}</section>` : ""}
+        <section class="card"><h2>ブラインド検証</h2><p class="sub">${bt.from} 〜 ${bt.to}（${yen(bt.n_races)}レース）。学習にも設定選びにも一切使っていない期間。期間が短いので、当たりの少ないタイプほど数字が上下します。</p>${perfTable(bt.rows, "直前モデルを使うタイプは確定オッズでの検証です。実際は締切前のオッズで買うため、下振れすることがあります。")}</section></div>
       <div class="grid two"><section class="card"><h2>AIの基礎精度</h2><p class="sub">ブラインド検証期間での数値</p>
         <div class="tblwrap"><table><thead><tr><th class="l">指標</th><th>AI</th><th>比較</th></tr></thead><tbody>
         <tr><td>本命艇が1着</td><td class="num">${pct(m.win_acc, 1)}</td><td>1号艇固定 <span class="num">${pct(m.lane1_rate, 1)}</span></td></tr>
@@ -401,10 +403,11 @@
         <ul><li><b>データ</b>：公式の番組表と競走成績 約${Math.round(m.train_races / 10000)}万レース分。選手の枠別成績・平均スタートタイミング・直近の調子・当地相性、モーターの近況、場ごとの枠の有利不利を独自に集計。</li>
         <li><b>着順モデル</b>：6艇の着順の並びそのものを学習し、「誰が1着か」で2・3着が変わる展開も考慮して、3連単120通りの確率を計算。</li>
         <li><b>配当の推定</b>：過去の払戻金から「当たったらいくら付くか」を推定。確率×配当＝期待値で買い目を絞ります。</li>
+        <li><b>直前モデル</b>：締切の約1時間前に3連単の実オッズ（120通り）を取得し、朝モデルの確率と合わせて確率を出し直します。市場のオッズは展示や直前の気配を織り込んでいるので、単独の朝モデルより正確です。直前モデルを使うタイプは、オッズ取得前は朝モデルの暫定の買い目を表示し、取得後に選び直します（締切後は固定）。</li>
         <li><b>本線と押さえ</b>：基準を満たした買い目が「本線」。タイプごとに決めた最低点数に届くよう、同じ狙いの範囲から「押さえ」を足します（点線の枠）。当たりにくいタイプほど点数を多く、3連複のように当たりやすいタイプは少なくしています。</li>
         <li><b>買い目の基準</b>：約25万レースぶんの検証で、年ごとに安定して成績が良かった設定を採用。期待値の合わないレースは見送ります。</li></ul></section>
       <section class="card prose"><h2>更新と注意</h2>
-        <p>1時間ごとに、発売中レースのオッズと終了したレースの結果を取り込みます（混雑で遅れることがあります）。オッズは取得時点のもので、締切までに変わります。</p>
+        <p>レースのある時間帯（8〜21時）は30分ごと、それ以外は1時間ごとに、発売中レースのオッズと終了したレースの結果を取り込みます。オッズは取得時点のもので、締切までに変わります。</p>
         <p>画面の見方：信頼度 S・A・B・C は本命艇が1着になる確率の高さ。期待値は「確率×オッズ」で、1.0が損益トントンです。</p>
         <div class="warn">予想は的中や利益を保証するものではありません。舟券は控除率が約25%あり、長期的に回収率100%を超えるのは簡単ではありません。成績ページの数字を確認のうえ、余裕資金の範囲でお楽しみください。舟券の購入は20歳から。</div>
         <p class="sub" style="margin-top:10px">モデル更新日 ${esc(S.stats.updated)} ・ データ出典：BOAT RACE オフィシャルウェブサイト</p></section></div></div>`));

@@ -20,6 +20,10 @@ data/parsed/*.csv.gz   … 2022-07 以降の全レース（約24万レース）
 配当推定モデル (pipeline/payout.py)
   ・過去の払戻金から「当たったらいくら付くか」を推定（オッズ取得なしで期待値を計算）
         │
+直前モデル (pipeline/livemodel.py)
+  ・締切前の3連単オッズ（120通り）と朝モデルの確率を合わせ、組み合わせ単位で確率を出し直す
+  ・オッズ取得前は朝モデルの暫定の買い目、取得後に直前モデルで選び直す（締切後は固定）
+        │
 予想タイプ (pipeline/strategy.py)   … 確率と期待値から買い目を選ぶ
         ▼
 docs/data/pred/YYYY-MM-DD.json → docs/（静的サイト / GitHub Pages）

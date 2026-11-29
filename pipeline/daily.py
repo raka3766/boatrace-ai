@@ -10,7 +10,7 @@ import lightgbm as lgb
 import download, parse, features, dataset, live, publish as PB, strategy as S, payout as PO
 
 LOOKBACK = 6
-ODDS_WINDOW_MIN = 90    # 締切までこの分数以内のレースのオッズを取得
+ODDS_WINDOW_MIN = 65    # 締切までこの分数以内のレースのオッズを取得
 RESULT_DELAY_MIN = 12   # 締切からこの分数たったら結果を取りに行く
 
 
@@ -61,7 +61,7 @@ def archive_odds(date, now, snaps):
                         mins=np.array([old[k][1] for k in ks], dtype=np.int16))
 
 
-def live_update(day, date, now, P_by, cfg):
+def live_update(day, date, now, P_by, cfg, lv=None):
     """当日ぶんの実オッズ反映と結果採点。now: JST の現在時刻"""
     kinds = {st["id"]: st["kind"] for st in cfg["strategies"]}
     lives = [st for st in cfg["strategies"] if st.get("live")]
@@ -84,8 +84,11 @@ def live_update(day, date, now, P_by, cfg):
         for r in s["races"]:
             key = (s["code"], r["rno"])
             if odds.get(key) and key in P_by:
+                pl = PB.live_probs(lv, P_by[key], odds[key][0], s["code"], r["rno"]) if lv else P_by[key]
                 for st in lives:
-                    PB.set_live_picks(r, st, P_by[key], odds[key][0], odds[key][1], cfg.get("blend"))
+                    PB.set_live_picks(r, st, pl, odds[key][0], odds[key][1])
+                if lv:
+                    PB.set_live_info(r, pl, odds[key][0])
                 n_o += 1
             if res.get(key):
                 x = res[key]
@@ -143,14 +146,18 @@ def main(today=None):
                     f = fr.get((s["code"], r["rno"]))
                     if f and "result" not in r and minutes_to(r["deadline"], now) > 0:
                         r["picks"], r["why"] = f["picks"], f["why"]
-                        r.pop("odds_at", None)
+                        r.pop("odds_at", None); r.pop("live", None)
+                        if "prov" in f:
+                            r["prov"] = f["prov"]
+                        else:
+                            r.pop("prov", None)
             day["pv"] = cfg.get("pv")
         if i == 0 and is_now:
             Dd, Td, P = day_probs(date, D, T, feats, booster, cfg["cal"])
             P = PB.calibrate(P, cfg.get("tail"))
             P_by = {(int(t.stadium), int(t.rno)): P[k] for k, t in enumerate(Td.itertuples())}
             try:
-                live_update(day, date, now, P_by, cfg)
+                live_update(day, date, now, P_by, cfg, PB.load_live(cfg))
             except Exception as e:  # サイト側の不調で全体を止めない
                 print("live update failed:", e)
         n = PB.grade(day, D[np.repeat(msk, 6)], T[msk].reset_index(drop=True), cfg["strategies"])

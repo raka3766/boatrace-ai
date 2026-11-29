@@ -48,10 +48,27 @@ USE_CAL = os.environ.get("BOAT_CAL", "1") == "1"
 tail = TU["tail"] if USE_CAL else None
 strategies = [dict(id="odds", kind="tri", live=True, by="ev", cond=A, **OT["params"])]
 strategies += [dict(TU["chosen"][("cal" if USE_CAL else "raw", sid)], id=sid) for sid in ORDER]
+# 直前モデルに切り替えるタイプ（choose_live.py の結果）。朝モデルの設定は am として残し、オッズが出るまでの暫定の買い目に使う
+SELKEYS = ("n", "pmin", "ev", "by", "omin", "omax", "fill", "fev", "fpmin", "min_pts", "cond")
+LC_PATH = os.path.join(SCRATCH, "live_choice.json")
+LC = json.load(open(LC_PATH)) if os.path.exists(LC_PATH) else {}
+LW = pickle.load(open(os.path.join(SCRATCH, "bwf_live.pkl"), "rb")) if LC else None
+for s in strategies:
+    c = LC.get(s["id"])
+    if not c:
+        continue
+    am = None if s.get("live") else {k: s[k] for k in SELKEYS if k in s}
+    for k in SELKEYS:
+        s.pop(k, None)
+    s.update(c, live=True)
+    if am:
+        s["am"] = am
 for s in strategies:
     s["name"], s["who"], s["tagline"], s["desc"], s["aim"] = META[s["id"]]
     s["label"], s["icon"] = KLABEL[s["kind"]], ""
     s["min"] = int(s.get("fill") or s.get("min_pts") or 1)
+    if s.get("live") and s["id"] != "odds":
+        s["aim"] += "。締切の約1時間前に実際のオッズを取得し、直前モデル（朝の評価＋オッズ）で選び直す"
 T, P_raw, feats, EST = W["T"], W["P"].astype(np.float64), W["feats"], W["odds"]
 has = P_raw.sum(1) > 0
 P = P_raw.copy()
@@ -61,6 +78,10 @@ TE0 = W["TE0"]
 te = v & (d >= TE0)
 sel = v & (d >= W["edges"][1]) & (d < TE0)
 O = MK.load_odds(T)
+PL = LW["PL"].astype(np.float64) if LW else None
+tested = LW["tested"] if LW else np.zeros(len(T), dtype=bool)
+ym_all = np.array([x[:7] for x in d])
+live_sel = tested & (ym_all < max(ym_all[tested])) if tested.any() else tested
 
 
 def evaluate_set(msk):
@@ -71,8 +92,9 @@ def evaluate_set(msk):
     out = {}
     for st in strategies:
         if st.get("live"):
-            ok = O[msk].max(1) > 0
-            r, cost, ret = S.evaluate(pr, Tm, st, odds={"tri": O[msk]})
+            ok = (O[msk].max(1) > 0) & (tested[msk] if PL is not None else True)
+            prl = S.all_probs(PL[msk]) if PL is not None else pr       # 直前モデルのウォークフォワード予測
+            r, cost, ret = S.evaluate(prl, Tm, st, odds={"tri": O[msk]})
             cost, ret = cost * ok, ret * ok
             r = dict(races=int((cost > 0).sum()), bets=int(cost.sum() / 100), cost=float(cost.sum()), ret=float(ret.sum()),
                      hits=int((ret > 0).sum()))
@@ -93,8 +115,15 @@ daily = {sid: dict(races=bc(c > 0), bets=bc(c / 100), hits=bc(g > 0), ret=bc(g))
 for sid, r in rows.items():
     print(f"TEST {sid:8s} R={r['races']:5d} hit {r['hit_rate']:.3f} roi {r['roi']:.3f}")
 EL, _, _ = evaluate_set(sel)
-long_rows = {sid: r for sid, (r, _, _) in EL.items() if sid != "odds"}
-long_rows["odds"] = OT["sel_row"]
+LIVE_IDS = {s["id"] for s in strategies if s.get("live")}
+long_rows = {sid: r for sid, (r, _, _) in EL.items() if sid not in LIVE_IDS}
+if PL is not None and live_sel.any():
+    ELL, _, _ = evaluate_set(live_sel)
+    long_rows.update({sid: r for sid, (r, _, _) in ELL.items() if sid in LIVE_IDS})
+else:
+    long_rows["odds"] = OT["sel_row"]
+for sid, r in long_rows.items():
+    print(f"LONG {sid:8s} R={r['races']:6d} hit {r['hit_rate']:.3f} roi {r['roi']:.3f}")
 win = pr["win"]; fav = win.argmax(1); idx = Tt.tri_idx.values
 t3 = Tt[["a", "b", "c"]].values
 order = np.argsort(-pr["tri"], 1)
@@ -115,13 +144,15 @@ pub = [{k: s[k] for k in ("id", "name", "icon", "label", "desc", "kind", "who", 
 stats = dict(updated=str(d[v].max()), strategies=pub, model=model_stats, launch_date=launch,
              backtest={"from": dates[0], "to": dates[-1], "n_races": int(len(Tt)), "rows": rows,
                        "long": {"from": W["edges"][1], "to": TE0, "n_races": int(sel.sum()), "rows": long_rows,
-                                "odds_from": OT["sel_from"], "odds_to": OT["sel_to"]}},
+                                "odds_from": (str(d[live_sel].min()) if live_sel.any() else OT["sel_from"]),
+                                "odds_to": (str(d[live_sel].max()) if live_sel.any() else OT["sel_to"])}},
              daily=dict(dates=dates, rows=daily))
 
 # ---- 本番モデル ----
 D, feats2 = features.build()
 T2 = dataset.race_table(D)
-assert feats2 == feats and len(T2) == len(T)
+assert feats2 == feats
+# D/T2 は現在のデータ（検証時より新しい日を含む）。検証時の表 T とは日付ごとに並びが同じなので、過去日は日付で対応させる
 allt3 = T[["a", "b", "c"]].values
 os.makedirs(PB.MODELS, exist_ok=True)
 if NO_TRAIN:
@@ -146,6 +177,8 @@ for k in EST:
     blind_pb[k] = lgb.Booster(model_file=os.path.join(SCRATCH, f"payout_blind_morning_{k}.txt"))
 cfg = dict(feats=feats, cal=cal, tail=tail, strategies=strategies, pv=int(old_cfg.get("pv", 1)) + 1, rounds=int(W["rounds"]), lr=W["lr"], launch_date=launch,
            model_tag="v" + str(d[v].max()).replace("-", ""), train_races=int(v.sum()))
+if LW:
+    cfg.update(live_ab=list(LW["ab"]), live_rounds=int(LW["rounds"]))
 json.dump(cfg, open(os.path.join(PB.MODELS, "config.json"), "w"), ensure_ascii=False)
 
 # ---- 予想JSON: 公開日より前の直近30日は、ブラインドモデルの予想＋結果で作り直す。公開日以降は触らない ----
@@ -154,19 +187,24 @@ for f in glob.glob(os.path.join(PB.OUT, "pred", "*.json")):
         os.remove(f)
 blind = lgb.Booster(model_file=os.path.join(SCRATCH, "model_blind_morning.txt"))
 bcfg = dict(cal=W["cal"], tail=tail, strategies=strategies)
-live_st = strategies[0]
+live_sts = [s for s in strategies if s.get("live")]
 for date in [x for x in dates if x < launch][-BACKFILL_DAYS:]:
-    day = make_day(date, D, T, feats, blind, bcfg, blind_pb, "blind-" + TE0)
+    day = make_day(date, D, T2, feats, blind, bcfg, blind_pb, "blind-" + TE0)
     msk = d == date
-    Dd, Td, Pd = day_probs(date, D, T, feats, blind, W["cal"])
+    Dd, Td, Pd = day_probs(date, D, T2, feats, blind, W["cal"])
+    assert len(Td) == msk.sum() and (Td.stadium.values == T.stadium.values[msk]).all() and (Td.rno.values == T.rno.values[msk]).all()
     Pd = PB.calibrate(Pd, tail)
     Od = O[msk]
     by = {(int(t.stadium), int(t.rno)): k for k, t in enumerate(Td.itertuples())}
     for s in day["stadiums"]:
         for r in s["races"]:
             k = by[(s["code"], r["rno"])]
-            if Od[k].max() > 0:   # 過去日は確定オッズで「オッズ狙い」を再現
-                PB.set_live_picks(r, live_st, Pd[k], Od[k], "確定")
+            if Od[k].max() > 0:   # 過去日は確定オッズと直前モデル（ウォークフォワード予測）で買い目を再現
+                pl = PL[msk][k] if (PL is not None and tested[msk][k]) else Pd[k]
+                for st in live_sts:
+                    PB.set_live_picks(r, st, pl, Od[k], "確定")
+                if PL is not None and tested[msk][k]:
+                    PB.set_live_info(r, pl, Od[k])
     PB.grade(day, Dd, Td, strategies)
     PB.dump(day, os.path.join(PB.OUT, "pred", f"{date}.json"))
 PB.dump(stats, os.path.join(PB.OUT, "stats.json"))

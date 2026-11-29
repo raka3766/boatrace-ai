@@ -256,3 +256,5 @@ a.rk:hover { background: var(--surface2); }
 .tipc { display: inline-flex; align-items: center; gap: 2px; border: 1px solid var(--line); border-radius: 999px; padding: 1px 6px 1px 2px; background: var(--surface2); font-size: 13px; }
 .tipc.off { opacity: .38; }
 .tipc.won { border-color: var(--hit); background: var(--hit-soft); }
+
+.pending { font-size: 11px; color: var(--gold); background: var(--gold-soft); border-radius: 6px; padding: 1px 7px; font-weight: 700; }
