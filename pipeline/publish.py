@@ -266,7 +266,7 @@ def day_json(D, T, P, strategies, model_tag, odds):
             am = AM[sid]
             if am is None:
                 race["picks"][sid] = []
-                race["why"][sid] = dict(s="オッズ取得待ち。", d=(st.get("aim", "") + "。" if st.get("aim") else "") + "締切の約1時間前から実際のオッズを取得し、直前モデルで基準（" + zone_text(st) + "）に合う買い目を出します。")
+                race["why"][sid] = dict(s="オッズ取得待ち。", d=(st.get("aim", "") + "。" if st.get("aim") else "") + "締切の約1時間前から実際のオッズを取得し（締切直前にも取り直します）、直前モデルで基準（" + zone_text(st) + "）に合う買い目を出します。")
                 continue
             race["picks"][sid] = _picks(pr, odds, am, masks[sid][i], i, cores[sid][i])
             j = int(nears[sid][0][i])
@@ -275,7 +275,7 @@ def day_json(D, T, P, strategies, model_tag, odds):
             if st.get("live"):
                 race.setdefault("prov", []).append(sid)
                 race["why"][sid]["s"] = "【暫定】" + race["why"][sid]["s"]
-                race["why"][sid]["d"] += "これは朝モデルによる暫定の買い目です。締切の約1時間前に実際のオッズを取得し、直前モデルで選び直します。"
+                race["why"][sid]["d"] += "これは朝モデルによる暫定の買い目です。締切の約1時間前と締切直前に実際のオッズを取得し、直前モデルで選び直します。"
         s = stad.setdefault(int(t.stadium), dict(code=int(t.stadium), name=STADIUMS[int(t.stadium)], title=t.title,
                                                  day=t.day, races=[]))
         s["races"].append(race)

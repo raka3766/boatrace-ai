@@ -68,7 +68,7 @@ for s in strategies:
     s["label"], s["icon"] = KLABEL[s["kind"]], ""
     s["min"] = int(s.get("fill") or s.get("min_pts") or 1)
     if s.get("live") and s["id"] != "odds":
-        s["aim"] += "。締切の約1時間前に実際のオッズを取得し、直前モデル（朝の評価＋オッズ）で選び直す"
+        s["aim"] += "。締切の約1時間前と締切直前（15分前以内）に実際のオッズを取得し、直前モデル（朝の評価＋オッズ）で選び直す"
 T, P_raw, feats, EST = W["T"], W["P"].astype(np.float64), W["feats"], W["odds"]
 has = P_raw.sum(1) > 0
 P = P_raw.copy()

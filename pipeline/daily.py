@@ -10,7 +10,8 @@ import lightgbm as lgb
 import download, parse, features, dataset, live, publish as PB, strategy as S, payout as PO
 
 LOOKBACK = 6
-ODDS_WINDOW_MIN = 65    # 締切までこの分数以内のレースのオッズを取得
+ODDS_WINDOW_MIN = 65    # 締切までこの分数以内のレースのオッズを取得（まだ取得していないレースは早めに1回）
+ODDS_FINAL_MIN = 16     # 締切までこの分数以内なら、取得済みでも締切直前のオッズで取り直す（15分ごとの実行の最後の回）
 RESULT_DELAY_MIN = 12   # 締切からこの分数たったら結果を取りに行く
 
 
@@ -75,7 +76,7 @@ def live_update(day, date, now, P_by, cfg, lv=None):
                 continue
             left = minutes_to(r["deadline"], now)
             dl[(s["code"], r["rno"])] = r["deadline"]
-            if 0 < left <= ODDS_WINDOW_MIN and lives:
+            if 0 < left <= ODDS_WINDOW_MIN and lives and ("odds_at" not in r or left <= ODDS_FINAL_MIN):
                 want_odds.append((date, s["code"], r["rno"]))
             elif left <= -RESULT_DELAY_MIN:
                 want_res.append((date, s["code"], r["rno"]))

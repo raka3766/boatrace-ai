@@ -1,7 +1,7 @@
 name: hourly-update
 on:
   schedule:
-    - cron: "7 * * * *"   # 毎時7分: 予想公開・実オッズ反映・結果の採点
+    - cron: "7 * * * *"   # 予備の起動（通常は chain が15分ごとに次回を起動）: 予想公開・実オッズ反映・結果の採点
   workflow_dispatch:
 permissions:
   contents: write
@@ -44,10 +44,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # レースのある時間帯（日本時間 8〜21時）は30分ごと、それ以外は1時間ごと
+          # レースのある時間帯（日本時間 8〜21時）は15分ごと（締切直前のオッズを取るため）、それ以外は1時間ごと
           now=$(date +%s)
           hour=$(TZ=Asia/Tokyo date +%-H)
-          if [ "$hour" -ge 8 ] && [ "$hour" -lt 21 ]; then step=1800; else step=3600; fi
+          if [ "$hour" -ge 8 ] && [ "$hour" -lt 21 ]; then step=900; else step=3600; fi
           next=$(( (now / step + 1) * step + 420 ))
           [ $(( next - now )) -gt $(( step + 300 )) ] && next=$(( next - step ))
           sleep $(( next - now ))
