@@ -45,7 +45,7 @@ def minutes_to(deadline, now):
 
 
 def archive_odds(date, now, snaps):
-    """取得したオッズを保存しておく（締切何分前のオッズかも記録）。将来の検証・調整用。"""
+    """取得したオッズを保存しておく（締切何分前のオッズかと、その時点の朝モデルの確率も記録）。将来の検証・調整用。"""
     if not snaps:
         return
     path = os.path.join(PB.ROOT, "data", "odds_live", f"{date}.npz")
@@ -53,12 +53,15 @@ def archive_odds(date, now, snaps):
     old = {}
     if os.path.exists(path):
         z = np.load(path)
-        old = {int(k): (o, int(m)) for k, o, m in zip(z["keys"], z["odds"], z["mins"])}
-    for (jcd, rno), (o, mins) in snaps.items():
-        old[jcd * 100 + rno] = (np.asarray(o, dtype=np.float32), mins)   # レースごとに最新（締切に最も近い）を残す
+        p0s = z["p0"] if "p0" in z.files else np.full(z["odds"].shape, np.nan, dtype=np.float32)
+        old = {int(k): (o, int(m), p) for k, o, m, p in zip(z["keys"], z["odds"], z["mins"], p0s)}
+    for (jcd, rno), (o, mins, p0) in snaps.items():
+        o = np.asarray(o, dtype=np.float32)
+        p0 = np.full(o.shape, np.nan, dtype=np.float32) if p0 is None else np.asarray(p0, dtype=np.float32)
+        old[jcd * 100 + rno] = (o, mins, p0)   # レースごとに最新（締切に最も近い）を残す
     ks = sorted(old)
     np.savez_compressed(path, keys=np.array(ks, dtype=np.int32), odds=np.stack([old[k][0] for k in ks]),
-                        mins=np.array([old[k][1] for k in ks], dtype=np.int16))
+                        mins=np.array([old[k][1] for k in ks], dtype=np.int16), p0=np.stack([old[k][2] for k in ks]))
 
 
 def live_update(day, date, now, P_by, cfg, lv=None):
@@ -77,7 +80,7 @@ def live_update(day, date, now, P_by, cfg, lv=None):
             elif left <= -RESULT_DELAY_MIN:
                 want_res.append((date, s["code"], r["rno"]))
     odds = live.fetch_many(live.fetch_odds3t, want_odds) if want_odds else {}
-    archive_odds(date, now, {k: (v[0], minutes_to(dl[k], now)) for k, v in odds.items() if v})
+    archive_odds(date, now, {k: (v[0], minutes_to(dl[k], now), P_by.get(k)) for k, v in odds.items() if v})
     res = live.fetch_many(live.fetch_result, want_res) if want_res else {}
     n_o = n_r = 0
     for s in day["stadiums"]:
